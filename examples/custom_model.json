@@ -1,0 +1,9 @@
+{
+  "display_name": "Synthetic Local Coder 14B (GQA)",
+  "params_billions": 14.77,
+  "num_layers": 48,
+  "num_attention_heads": 40,
+  "num_kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 131072
+}

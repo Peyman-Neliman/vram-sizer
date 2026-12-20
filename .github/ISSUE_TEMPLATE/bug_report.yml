@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a calculation discrepancy, CLI bug, or Windows/Unicode edge case in vram-sizer
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the discrepancy or unexpected CLI behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Exact CLI command and synthetic config (if custom JSON)
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: vram-sizer & Python versions
+      placeholder: "e.g., vram-sizer 0.1.0, Python 3.12, Windows 11"
+    validations:
+      required: true

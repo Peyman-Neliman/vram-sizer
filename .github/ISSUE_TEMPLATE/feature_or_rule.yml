@@ -1,0 +1,16 @@
+name: Model Preset or Feature Request
+description: Request a new open-weight model preset or CLI calculation feature
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: model_details
+    attributes:
+      label: Model preset or feature details
+      description: Provide official HuggingFace config.json parameters (num_hidden_layers, num_attention_heads, num_key_value_heads, head_dim, params_billions) or feature description.
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Official model card / config.json URL (optional)
+      placeholder: "https://huggingface.co/..."
