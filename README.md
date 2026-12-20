@@ -75,7 +75,7 @@ vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
 
 <!-- verify-cli: eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24 -->
 ```text
-vram-sizer v0.1.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
+vram-sizer v0.1.1 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
 --------------------------------------------------------------------------
 COMPONENT                        GIB           MIB               BYTES
 --------------------------------------------------------------------------
@@ -97,7 +97,7 @@ vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step
 
 <!-- verify-cli: matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24 -->
 ```text
-vram-sizer v0.1.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
+vram-sizer v0.1.1 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
 ---------------------------------------------------------------------------
    CONTEXT    WEIGHTS   KV-CACHE   OVERHEAD   TOTAL GiB    HEADROOM  STATUS
 ---------------------------------------------------------------------------
@@ -121,16 +121,19 @@ vram-sizer presets
 ```text
 PRESET                    PARAMS  LAYERS  KV_HEADS  HEAD_DIM    MAX_CTX  MODEL
 ------------------------------------------------------------------------------
+deepseek-r1-distill-14b   14.77B      48         8       128    131,072  DeepSeek-R1-Distill-Qwen-14B
 deepseek-r1-distill-32b   32.76B      64         8       128    131,072  DeepSeek-R1-Distill-Qwen-32B
 deepseek-r1-distill-8b     8.03B      32         8       128    131,072  DeepSeek-R1-Distill-Llama-8B
 gemma-2-9b                 9.24B      42         8       256      8,192  Google Gemma 2 9B
 llama-3-8b                 8.03B      32         8       128    131,072  Meta Llama 3 / 3.1 8B
+llama-3.2-3b               3.21B      28         8       128    131,072  Meta Llama 3.2 3B
 llama-3.3-70b             70.55B      80         8       128    131,072  Meta Llama 3.3 70B
 mistral-7b                 7.25B      32         8       128     32,768  Mistral 7B v0.3
 phi-4-14b                 14.66B      40        10       128     16,384  Microsoft Phi-4 14B
 qwen-2.5-14b              14.77B      48         8       128    131,072  Qwen 2.5 14B
 qwen-2.5-32b              32.76B      64         8       128    131,072  Qwen 2.5 / Coder 32B
 qwen-2.5-7b                7.62B      28         4       128    131,072  Qwen 2.5 7B
+qwen-3-32b                32.80B      64         8       128     40,960  Qwen 3 32B
 ```
 
 ---

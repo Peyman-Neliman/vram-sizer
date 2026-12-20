@@ -5,6 +5,13 @@ All notable changes to `vram-sizer` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-20
+
+### Added
+- 3 additional open-weight model presets (`llama-3.2-3b`, `qwen-3-32b`, `deepseek-r1-distill-14b`), expanding bundled presets from 10 to 13.
+- Strict `--json` schema stability tests for `eval`, `matrix`, and `presets` (`schema_version: "1.0"` contract verification).
+- Expanded CLI edge-case validation tests covering invalid KV quantization, negative/zero context, batch size, VRAM limit, CUDA overhead, matrix step progressions, and malformed custom JSON files (all exiting cleanly with code `2`).
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
