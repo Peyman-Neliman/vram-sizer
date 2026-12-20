@@ -48,7 +48,7 @@ def test_v011_presets_exact_architecture_and_math() -> None:
     assert res_l32.kv_bytes_per_token == 114_688
     assert res_l32.fits is True
 
-    # Qwen 3 32B: 64L, 8 kv_heads, 128 head_dim, 40,960 native ctx -> q8_0 KV = 131,072 B/tok
+    # Qwen 3 32B: 64L, 8 kv_heads, 128 head_dim, 40,960 native ctx -> q8_0 KV = 139,264 B/tok
     qwen3 = load_preset("qwen-3-32b")
     assert qwen3.max_context == 40_960
     res_q3 = calculate_vram(
@@ -58,10 +58,10 @@ def test_v011_presets_exact_architecture_and_math() -> None:
         kv_quant="q8_0",
         vram_limit_gib=24.0,
     )
-    assert res_q3.kv_bytes_per_token == 131_072
+    assert res_q3.kv_bytes_per_token == 139_264
     assert res_q3.fits is True
 
-    # DeepSeek-R1-Distill-Qwen-14B: 48L, 8 kv_heads, 128 head_dim -> q8_0 KV = 98,304 B/tok
+    # DeepSeek-R1-Distill-Qwen-14B: 48L, 8 kv_heads, 128 head_dim -> q8_0 KV = 104,448 B/tok
     ds14 = load_preset("deepseek-r1-distill-14b")
     res_ds14 = calculate_vram(
         ds14,
@@ -70,8 +70,11 @@ def test_v011_presets_exact_architecture_and_math() -> None:
         kv_quant="q8_0",
         vram_limit_gib=12.0,
     )
-    assert res_ds14.kv_bytes_per_token == 98_304
-    assert res_ds14.fits is True
+    assert res_ds14.kv_bytes_per_token == 104_448
+    # Real Q4_K_M 14B GGUF is ~9 GB: 32k ctx no longer "fits" a 12 GiB card.
+    assert res_ds14.fits is False
+    assert res_ds14.max_safe_context is not None
+    assert 25_000 < res_ds14.max_safe_context < 28_000
 
 
 def test_eval_json_schema_stability(capsys: pytest.CaptureFixture[str]) -> None:

@@ -256,6 +256,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"[debug] loaded {arch.name} from {arch.source}",
                     file=sys.stderr,
                 )
+            if arch.max_context is not None and args.context > arch.max_context:
+                print(
+                    f"WARNING: context {args.context:,} exceeds {arch.name}'s trained maximum "
+                    f"of {arch.max_context:,} tokens; the estimate is memory-only and the "
+                    "model may not run at this length.",
+                    file=sys.stderr,
+                )
             breakdown = calculate_vram(
                 arch,
                 context_length=args.context,
@@ -279,6 +286,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if verbose:
                 print(
                     f"[debug] matrix for {arch.name} from {arch.source}",
+                    file=sys.stderr,
+                )
+            if arch.max_context is not None and args.max_context > arch.max_context:
+                print(
+                    f"WARNING: rows above {arch.max_context:,} tokens exceed {arch.name}'s "
+                    "trained maximum context; pass --max-context to trim them.",
                     file=sys.stderr,
                 )
             rows = evaluate_matrix(

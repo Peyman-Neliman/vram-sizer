@@ -89,7 +89,7 @@ def test_cli_eval_table_json_and_vram_limit_exit_codes(
     assert payload["schema_version"] == "1.0"
     assert payload["command"] == "eval"
     assert payload["result"]["fits"] is False
-    assert payload["result"]["max_safe_context"] > 20000
+    assert payload["result"]["max_safe_context"] > 15000
 
 
 def test_cli_matrix_table_json_and_all_oom_exit_code(

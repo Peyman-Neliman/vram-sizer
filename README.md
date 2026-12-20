@@ -1,4 +1,4 @@
-﻿# vram-sizer
+# vram-sizer
 
 [![CI](https://github.com/Peyman-Neliman/vram-sizer/actions/workflows/ci.yml/badge.svg)](https://github.com/Peyman-Neliman/vram-sizer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Peyman-Neliman/vram-sizer/blob/main/LICENSE)
@@ -19,7 +19,7 @@ Simple parameter-size rules of thumb ("32B Q4 ≈ 18 GB") routinely cause unexpe
 - **KV-cache quantization** (`fp16` vs `q8_0`/`fp8` vs `q4_0`) often doubles usable context headroom on 12 GB, 16 GB, and 24 GB GPUs.
 - **CUDA/runtime overhead** consumes ~1 GiB before the first token is generated.
 
-`vram-sizer` computes exact offline VRAM budgets—**zero network calls, zero runtime dependencies, zero filesystem writes**—and gives you an exact closed-form `max_safe_context` before downloading multi-gigabyte model files.
+`vram-sizer` computes deterministic, conservative offline VRAM budgets—**zero network calls, zero runtime dependencies, zero filesystem writes**—with GGUF weight sizes calibrated against published model files, and gives you a closed-form `max_safe_context` before downloading multi-gigabyte model files. Estimates cover weights, KV-cache and a fixed runtime overhead (not batch-dependent compute buffers), so keep a margin on tight fits.
 
 ---
 
@@ -75,18 +75,18 @@ vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
 
 <!-- verify-cli: eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24 -->
 ```text
-vram-sizer v0.1.1 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
+vram-sizer v0.1.2 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
 --------------------------------------------------------------------------
 COMPONENT                        GIB           MIB               BYTES
 --------------------------------------------------------------------------
-Model weights                  16.78       17183.3      18,018,000,000
+Model weights                  18.70       19151.6      20,081,880,000
 KV-cache                        8.00        8192.0       8,589,934,592
 CUDA/runtime overhead           1.00        1024.0       1,073,741,824
 --------------------------------------------------------------------------
-TOTAL MINIMUM VRAM             25.78       26399.3      27,681,676,416
+TOTAL MINIMUM VRAM             27.70       28367.6      29,745,556,416
 --------------------------------------------------------------------------
 KV-cache rate: 262,144 B/token (256.0 KiB/token)
-Limit check (24.00 GiB): OOM_RISK | headroom=-1.78 GiB | max_safe_context=25,474
+Limit check (24.00 GiB): OOM_RISK | headroom=-3.70 GiB | max_safe_context=17,601
 ```
 
 ### 2. Context Scaling Matrix (`matrix` — Switching KV-Cache to `q8_0`, `exit 0`)
@@ -97,18 +97,18 @@ vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step
 
 <!-- verify-cli: matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24 -->
 ```text
-vram-sizer v0.1.1 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
+vram-sizer v0.1.2 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
 ---------------------------------------------------------------------------
    CONTEXT    WEIGHTS   KV-CACHE   OVERHEAD   TOTAL GiB    HEADROOM  STATUS
 ---------------------------------------------------------------------------
-     4,096     16.78G      0.50G      1.00G      18.28G      +5.72G  FITS
-     8,192     16.78G      1.00G      1.00G      18.78G      +5.22G  FITS
-    16,384     16.78G      2.00G      1.00G      19.78G      +4.22G  FITS
-    32,768     16.78G      4.00G      1.00G      21.78G      +2.22G  FITS
-    65,536     16.78G      8.00G      1.00G      25.78G      -1.78G  OOM
-   131,072     16.78G     16.00G      1.00G      33.78G      -9.78G  OOM
+     4,096     18.70G      0.53G      1.00G      20.23G      +3.77G  FITS
+     8,192     18.70G      1.06G      1.00G      20.77G      +3.23G  FITS
+    16,384     18.70G      2.12G      1.00G      21.83G      +2.17G  FITS
+    32,768     18.70G      4.25G      1.00G      23.95G      +0.05G  FITS
+    65,536     18.70G      8.50G      1.00G      28.20G      -4.20G  OOM
+   131,072     18.70G     17.00G      1.00G      36.70G     -12.70G  OOM
 ---------------------------------------------------------------------------
-Max safe context at 24.00 GiB: 50,949 tokens (largest fitting row: 32,768)
+Max safe context at 24.00 GiB: 33,132 tokens (largest fitting row: 32,768)
 ```
 
 ### 3. Bundled Open-Weight Model Presets (`presets`)
@@ -140,8 +140,8 @@ qwen-3-32b                32.80B      64         8       128     40,960  Qwen 3 
 
 ## Deterministic Math Model
 
-- **Model Weights:** `params_billions × 10^9 × bytes_per_param` (`fp32`: 4.0, `fp16`/`bf16`: 2.0, `fp8`/`q8_0`: 1.0, `q6_k`: 0.8125, `q5_k_m`: 0.6875, `q4_k_m`: 0.55, `q4_0`: 0.5, `iq3_xs`: 0.41, `q2_k`: 0.34).
-- **KV-Cache per Token:** `2 × num_layers × num_kv_heads × head_dim × kv_bytes_per_element` (`fp16`/`bf16`: 2.0, `fp8`/`q8_0`: 1.0, `q4_0`: 0.5).
+- **Model Weights:** `params_billions × 10^9 × bytes_per_param` (`fp32`: 4.0, `fp16`/`bf16`: 2.0, `fp8`: 1.0, `q8_0`: 1.0640, `q6_k`: 0.8220, `q5_k_m`: 0.7140, `q4_k_m`: 0.6130, `q4_0`: 0.5830, `iq3_xs`: 0.4385, `q2_k`: 0.3960 — GGUF rates calibrated to published llama.cpp model files).
+- **KV-Cache per Token:** `2 × num_layers × num_kv_heads × head_dim × kv_bytes_per_element` (`fp16`/`bf16`: 2.0, `fp8`: 1.0, `q8_0`: 1.0625 [34/32], `q4_0`: 0.5625 [18/32]).
 - **Total Minimum VRAM:** `weights + (context × batch_size × kv_bytes_per_token) + cuda_overhead_mib × 1024^2`, converted using binary GiB (`1024^3`) and MiB (`1024^2`).
 
 ---

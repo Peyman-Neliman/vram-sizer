@@ -144,3 +144,47 @@ def test_malformed_and_edge_case_custom_json_files(tmp_path: Path) -> None:
     )
     loaded = load_architecture(str(bom_ok))
     assert loaded.params_billions == 3.0
+
+
+def test_context_above_trained_max_warns_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
+    from vram_sizer.cli import main
+
+    assert main(["eval", "-m", "gemma-2-9b", "-c", "32768", "-w", "q4_k_m"]) == 0
+    assert "exceeds gemma-2-9b's trained maximum of 8,192" in capsys.readouterr().err
+
+
+def test_gguf_rates_never_undercut_block_floors_or_reference_files() -> None:
+    from vram_sizer.estimator import KV_BYTES_PER_ELEMENT, WEIGHT_BYTES_PER_PARAM
+
+    floors = {
+        "q8_0": 34 / 32,
+        "q6_k": 210 / 256,
+        "q5_k_m": 176 / 256,
+        "q4_k_m": 144 / 256,
+        "q4_0": 18 / 32,
+        "q2_k": 84 / 256,
+    }
+    for quant, floor in floors.items():
+        assert WEIGHT_BYTES_PER_PARAM[quant] >= floor, quant
+
+    # Published GGUF sizes in bytes (bartowski): estimate must be within [-0.5%, +7%].
+    reference = {
+        ("q4_k_m", 8.03): 4_920_739_168,
+        ("q8_0", 8.03): 8.54e9,
+        ("q6_k", 8.03): 6.60e9,
+        ("q5_k_m", 8.03): 5.73e9,
+        ("q4_0", 8.03): 4.68e9,
+        ("q2_k", 8.03): 3.18e9,
+        ("q4_k_m", 32.76): 19.85e9,
+        ("q5_k_m", 32.76): 23.26e9,
+        ("q6_k", 32.76): 26.89e9,
+        ("q4_0", 32.76): 18.71e9,
+        ("q2_k", 32.76): 12.3e9,
+    }
+    for (quant, params_b), real_bytes in reference.items():
+        ratio = params_b * 1e9 * WEIGHT_BYTES_PER_PARAM[quant] / real_bytes
+        assert 0.995 <= ratio <= 1.07, (quant, params_b, ratio)
+
+    # KV-cache blocks are uniform, so their rates are exact.
+    assert KV_BYTES_PER_ELEMENT["q8_0"] == 34 / 32
+    assert KV_BYTES_PER_ELEMENT["q4_0"] == 18 / 32

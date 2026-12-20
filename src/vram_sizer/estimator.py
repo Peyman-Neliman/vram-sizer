@@ -14,26 +14,39 @@ from vram_sizer.redactor import redact_path
 MAX_CONFIG_BYTES = 5 * 1024 * 1024  # 5 MiB safety cap
 MAX_MATRIX_STEPS = 256
 
+# Effective bytes per parameter for llama.cpp/GGUF weight types, calibrated to
+# published GGUF file sizes (whole file / parameter count) so that estimates err
+# high, never low: an under-estimate turns into a "FITS" verdict that OOMs.
+#
+# Reference files (bartowski quantizations):
+#   Llama-3.1-8B-Instruct (8.03B): Q8_0 8.54 GB, Q6_K 6.60 GB, Q5_K_M 5.73 GB,
+#     Q4_K_M 4,920,739,168 B, Q4_0 4.68 GB, IQ3_XS 3.52 GB (Llama-3-8B), Q2_K 3.18 GB
+#   Qwen2.5-32B-Instruct (32.76B): Q6_K 26.89 GB, Q5_K_M 23.26 GB, Q4_K_M 19.85 GB,
+#     Q4_0 18.71 GB, Q2_K 12.3 GB
+# Every rate is >= its block-format floor (Q8_0 34 B/32 w, Q4_0 18 B/32 w,
+# Q6_K 210 B/256 w, Q5_K 176 B/256 w, Q4_K 144 B/256 w, Q2_K 84 B/256 w); "_M"
+# mixes and the Q6_K output tensor push real files above those floors.
 WEIGHT_BYTES_PER_PARAM: dict[str, float] = {
     "fp32": 4.0,
     "fp16": 2.0,
     "bf16": 2.0,
     "fp8": 1.0,
-    "q8_0": 1.0,
-    "q6_k": 0.8125,
-    "q5_k_m": 0.6875,
-    "q4_k_m": 0.55,
-    "q4_0": 0.5,
-    "iq3_xs": 0.41,
-    "q2_k": 0.34,
+    "q8_0": 1.0640,
+    "q6_k": 0.8220,
+    "q5_k_m": 0.7140,
+    "q4_k_m": 0.6130,
+    "q4_0": 0.5830,
+    "iq3_xs": 0.4385,
+    "q2_k": 0.3960,
 }
 
+# llama.cpp KV-cache types also carry block scales.
 KV_BYTES_PER_ELEMENT: dict[str, float] = {
     "fp16": 2.0,
     "bf16": 2.0,
     "fp8": 1.0,
-    "q8_0": 1.0,
-    "q4_0": 0.5,
+    "q8_0": 1.0625,
+    "q4_0": 0.5625,
 }
 
 

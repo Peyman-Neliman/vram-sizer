@@ -5,6 +5,13 @@ All notable changes to `vram-sizer` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-20
+
+### Fixed
+- GGUF weight rates no longer under-estimate model size: `q8_0`, `q6_k`, `q5_k_m`, `q4_k_m`, `q4_0`, `iq3_xs` and `q2_k` are now calibrated to published GGUF file sizes (previously 1–14% low, e.g. Llama-3.1-8B `q4_k_m` 4.42 GB vs 4.92 GB real), so `FITS` verdicts and `max_safe_context` are conservative.
+- `q8_0` / `q4_0` KV-cache rates include llama.cpp block scales (34/32 and 18/32 bytes per element).
+- `eval` and `matrix` warn on stderr when the requested context exceeds the model's trained maximum (`max_context`).
+
 ## [0.1.1] - 2026-12-20
 
 ### Added

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vram-sizer"
-version = "0.1.1"
+version = "0.1.2"
 description = "Deterministic, zero-dependency CLI for estimating local LLM VRAM, KV-cache growth, and safe context headroom (GGUF/FP16/Q8/Q4)."
 readme = "README.md"
 license = "MIT"

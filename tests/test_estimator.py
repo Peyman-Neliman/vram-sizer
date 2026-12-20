@@ -51,7 +51,7 @@ def test_llama_3_8b_exact_manual_math_4k_and_32k() -> None:
     assert res_4k.fits is None
     assert res_4k.headroom_gib is None
 
-    # Same model @ 32768 ctx, q4_k_m weights (0.55 B/p), q8_0 KV (1.0 B/el), batch=2, 12 GiB GPU
+    # Same model @ 32768 ctx, q4_k_m (0.6130 B/p), q8_0 KV (1.0625 B/el), batch=2, 12 GiB
     res_32k = calculate_vram(
         arch,
         context_length=32768,
@@ -61,10 +61,10 @@ def test_llama_3_8b_exact_manual_math_4k_and_32k() -> None:
         cuda_overhead_mib=1024.0,
         vram_limit_gib=12.0,
     )
-    assert res_32k.weight_bytes == round(8.03 * 1_000_000_000 * 0.55)
-    assert res_32k.kv_bytes_per_token == 65_536
-    assert res_32k.kv_cache_bytes == 32768 * 2 * 65_536  # 4 GiB exactly
-    assert pytest.approx(res_32k.kv_cache_gib, rel=1e-9) == 4.0
+    assert res_32k.weight_bytes == round(8.03 * 1_000_000_000 * 0.6130)
+    assert res_32k.kv_bytes_per_token == 69_632  # 65,536 el * 1.0625
+    assert res_32k.kv_cache_bytes == 32768 * 2 * 69_632  # 4.25 GiB (q8_0 block scales)
+    assert pytest.approx(res_32k.kv_cache_gib, rel=1e-9) == 4.25
     assert res_32k.fits is True
     assert res_32k.headroom_gib is not None and res_32k.headroom_gib > 0
     assert res_32k.max_safe_context is not None and res_32k.max_safe_context >= 32768
@@ -74,7 +74,7 @@ def test_qwen_2_5_32b_exact_math_and_tight_vram_limit() -> None:
     arch = load_preset("qwen-2.5-32b")
     # KV/token (fp16) = 2 * 64 * 8 * 128 * 2 = 262,144 bytes (256 KiB/token)
     # @ 32768 ctx: M_kv = 32768 * 262,144 = 8 GiB
-    # @ q4_k_m: M_weight = 32.76e9 * 0.55 = 18,018,000,000 (~16.78 GiB)
+    # @ q4_k_m: M_weight = 32.76e9 * 0.6130 = 20,081,880,000 (~18.70 GiB)
     res = calculate_vram(
         arch,
         context_length=32768,
@@ -85,11 +85,11 @@ def test_qwen_2_5_32b_exact_math_and_tight_vram_limit() -> None:
     )
     assert res.kv_bytes_per_token == 262_144
     assert pytest.approx(res.kv_cache_gib, rel=1e-9) == 8.0
-    assert res.fits is False  # ~16.78 + 8.0 + 1.0 = ~25.78 GiB > 24 GiB!
+    assert res.fits is False  # ~18.70 + 8.0 + 1.0 = ~27.70 GiB > 24 GiB!
     assert res.headroom_gib is not None and res.headroom_gib < 0
     assert res.max_safe_context is not None
-    # At 24 GiB, remaining for KV = 24 - 16.78 - 1.0 = ~6.22 GiB -> ~25,470 tokens
-    assert 24_000 < res.max_safe_context < 27_000
+    # At 24 GiB, remaining for KV = 24 - 18.70 - 1.0 = ~4.30 GiB -> ~17,600 tokens
+    assert 17_000 < res.max_safe_context < 18_500
 
     # When weights + overhead alone exceed limit -> max_safe_context == 0
     tiny = calculate_vram(arch, context_length=2048, weight_quant="fp16", vram_limit_gib=12.0)
