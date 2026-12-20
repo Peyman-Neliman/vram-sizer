@@ -7,6 +7,8 @@
 
 **Deterministic, zero-dependency CLI for estimating local LLM VRAM, KV-cache growth, and safe context headroom (GGUF/FP16/Q8/Q4).**
 
+![vram-sizer terminal demo](https://raw.githubusercontent.com/Peyman-Neliman/vram-sizer/main/examples/demo.gif)
+
 ---
 
 ## Why vram-sizer?
@@ -26,7 +28,6 @@ Simple parameter-size rules of thumb ("32B Q4 ≈ 18 GB") routinely cause unexpe
 Requires Python `>=3.10` (stdlib only):
 
 ```powershell
-# Once published to PyPI (v0.1.0+):
 pip install vram-sizer
 
 # Or install directly from a local checkout:
