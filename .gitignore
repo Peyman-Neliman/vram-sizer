@@ -1,0 +1,42 @@
+# Virtual environments
+.venv/
+.ci-venv/
+venv/
+ENV/
+
+# Python build & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+sdist/
+wheels/
+
+# Test, lint & typecheck caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.json
+coverage.xml
+htmlcov/
+
+# Local secrets & environment files
+.env
+.env.*
+*.pem
+*.key
+
+# Private maintainer notes (never committed)
+maintainer-kit/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
