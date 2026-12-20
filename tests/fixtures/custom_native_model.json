@@ -1,0 +1,9 @@
+{
+  "display_name": "مدل آزمایشی / Custom 12B",
+  "params_billions": 12.0,
+  "num_layers": 40,
+  "num_attention_heads": 32,
+  "num_kv_heads": 8,
+  "head_dim": 128,
+  "max_context": 65536
+}
