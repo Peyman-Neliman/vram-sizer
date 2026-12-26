@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 from vram_sizer.estimator import (
     KV_BYTES_PER_ELEMENT,
@@ -14,9 +14,12 @@ from vram_sizer.estimator import (
     load_preset,
 )
 from vram_sizer.models import (
+    Diagnostic,
     ExitCode,
+    HybridLayout,
     MatrixRow,
     ModelArchitecture,
+    MoESpec,
     ValidationError,
     VramBreakdown,
 )
@@ -24,8 +27,11 @@ from vram_sizer.models import (
 __all__ = [
     "KV_BYTES_PER_ELEMENT",
     "WEIGHT_BYTES_PER_PARAM",
+    "Diagnostic",
     "ExitCode",
+    "HybridLayout",
     "MatrixRow",
+    "MoESpec",
     "ModelArchitecture",
     "ValidationError",
     "VramBreakdown",

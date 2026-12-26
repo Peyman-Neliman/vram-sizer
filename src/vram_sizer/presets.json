@@ -115,5 +115,31 @@
     "num_kv_heads": 10,
     "head_dim": 128,
     "max_context": 16384
+  },
+  "qwen-4-35b-a3b": {
+    "display_name": "Qwen4 35B-A3B (hybrid MoE)",
+    "params_billions": 35.04,
+    "num_layers": 40,
+    "num_attention_heads": 16,
+    "num_kv_heads": 2,
+    "head_dim": 256,
+    "max_context": 1048576,
+    "hidden_size": 2048,
+    "kv_layers": 10,
+    "linear_num_key_heads": 16,
+    "linear_num_value_heads": 32,
+    "linear_key_head_dim": 128,
+    "linear_value_head_dim": 128,
+    "linear_conv_kernel_dim": 4,
+    "indexer_kv_heads": 1,
+    "indexer_head_dim": 128,
+    "num_experts": 256,
+    "num_experts_per_tok": 8,
+    "num_shared_experts": 1,
+    "moe_layers": 40,
+    "moe_intermediate_size": 512,
+    "active_params_billions": 3.0,
+    "host_params_billions": 20.480786432,
+    "source_revision": "Qwen/Qwen4-35B-A3B@a35667515bad69354d760993f9bb9630622bfc6d"
   }
 }

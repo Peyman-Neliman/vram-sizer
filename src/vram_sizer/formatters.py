@@ -5,7 +5,153 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from vram_sizer.models import MatrixRow, ModelArchitecture, VramBreakdown
+from vram_sizer.models import GIB, MIB, MatrixRow, ModelArchitecture, VramBreakdown
+
+SCHEMA_VERSION = "1.0"
+# 1.1 = 1.0 + an `extensions` object. Emitted only when an estimate cannot be expressed
+# faithfully in 1.0 (hybrid/MoE presets, --parallel-slots, expert offload, n-gram table),
+# so every v0.1.x invocation keeps producing schema 1.0 byte for byte.
+SCHEMA_VERSION_EXTENDED = "1.1"
+
+
+def _schema_version(b: VramBreakdown) -> str:
+    return SCHEMA_VERSION_EXTENDED if b.has_extensions else SCHEMA_VERSION
+
+
+def _architecture_dict(arch: ModelArchitecture) -> dict[str, Any]:
+    out: dict[str, Any] = {"num_layers": arch.num_layers, "kv_layers": arch.kv_layers}
+    if arch.hybrid is not None:
+        out["recurrent_layers"] = arch.hybrid.recurrent_layers
+        out["recurrent_state_bytes_per_sequence"] = arch.hybrid.recurrent_state_bytes_per_seq
+        out["indexer_kv_heads"] = arch.hybrid.indexer_kv_heads
+        out["indexer_head_dim"] = arch.hybrid.indexer_head_dim
+    if arch.moe is not None:
+        out["moe"] = {
+            "num_experts": arch.moe.num_experts,
+            "experts_per_token": arch.moe.experts_per_token,
+            "shared_experts": arch.moe.shared_experts,
+            "moe_layers": arch.moe.moe_layers,
+            "expert_params_billions": round(arch.moe.expert_params_billions, 3),
+            "active_expert_params_billions": round(arch.moe.active_expert_params_billions, 3),
+            "active_params_billions": arch.moe.active_params_billions,
+        }
+    if arch.host_params_billions > 0.0:
+        out["host_params_billions"] = round(arch.host_params_billions, 3)
+    if arch.revision is not None:
+        out["revision"] = arch.revision
+    return out
+
+
+def _extensions_dict(b: VramBreakdown) -> dict[str, Any]:
+    arch = b.architecture
+    ext: dict[str, Any] = {}
+    if arch is not None:
+        ext["architecture"] = _architecture_dict(arch)
+    ngram: str | None = None
+    if arch is not None and arch.host_params_billions > 0.0:
+        ngram = "gpu" if b.ngram_on_gpu else "host"
+    ext["memory"] = {
+        "sequences": b.sequences,
+        "attention_kv_bytes_per_token": b.kv_bytes_per_token - b.indexer_kv_bytes_per_token,
+        "indexer_kv_bytes_per_token": b.indexer_kv_bytes_per_token,
+        "attention_kv_bytes": b.attention_kv_bytes,
+        "recurrent_state_bytes": b.recurrent_state_bytes,
+        "cpu_moe_layers": b.cpu_moe_layers,
+        "offloaded_expert_bytes": b.offloaded_expert_bytes,
+        "ngram_table": ngram,
+        "ngram_table_bytes": b.ngram_table_bytes,
+        "host_bytes": b.host_bytes,
+    }
+    if b.parallel_slots is not None:
+        per_slot = (
+            b.context_length // b.parallel_slots if b.context_scope == "total" else b.context_length
+        )
+        ext["parallel"] = {
+            "slots": b.parallel_slots,
+            "context_scope": b.context_scope,
+            "context_per_slot": per_slot,
+        }
+    ext["warnings"] = [{"code": d.code, "message": d.message} for d in b.warnings]
+    return ext
+
+
+def extension_lines(b: VramBreakdown) -> list[str]:
+    """Plain-text notes printed under extended estimates (never for v0.1.x-shaped output)."""
+    arch = b.architecture
+    if arch is None or not b.has_extensions:
+        return []
+    lines: list[str] = []
+    hybrid = arch.hybrid
+    if hybrid is not None:
+        lines.append(
+            f"Hybrid attention: KV-cache in {hybrid.kv_layers} of {arch.num_layers} layers; "
+            f"{hybrid.recurrent_layers} recurrent layers keep "
+            f"{hybrid.recurrent_state_bytes_per_seq / MIB:.1f} MiB/sequence "
+            "(f32, --kv-quant does not apply)"
+        )
+        detail = (
+            f"KV detail: attention {b.kv_bytes_per_token - b.indexer_kv_bytes_per_token:,} B/token"
+        )
+        if b.indexer_kv_bytes_per_token:
+            detail += f" + sparse-attention indexer {b.indexer_kv_bytes_per_token:,} B/token"
+        detail += (
+            f"; recurrent state {b.recurrent_state_bytes / MIB:.1f} MiB "
+            f"for {b.sequences} sequence(s)"
+        )
+        lines.append(detail)
+    moe = arch.moe
+    if moe is not None:
+        active = (
+            f", ~{moe.active_params_billions:.1f}B active"
+            if moe.active_params_billions is not None
+            else ""
+        )
+        lines.append(
+            f"MoE: {moe.num_experts} experts, {moe.experts_per_token} routed + "
+            f"{moe.shared_experts} shared per token{active}; routed-expert weights "
+            f"{moe.expert_params_billions:.2f}B"
+        )
+        if b.cpu_moe_layers:
+            lines.append(
+                f"Expert offload: routed experts of {b.cpu_moe_layers}/{moe.moe_layers} MoE "
+                f"layers in system RAM ({b.offloaded_expert_bytes / GIB:.2f} GiB, not in VRAM)"
+            )
+        else:
+            lines.append(
+                "All experts stay in VRAM: active experts change speed, not memory "
+                "(offload with --cpu-moe / --n-cpu-moe)"
+            )
+    if arch.host_params_billions > 0.0:
+        table_gib = b.ngram_table_bytes / GIB
+        if b.ngram_on_gpu:
+            lines.append(
+                f"N-gram table: {arch.host_params_billions:.2f}B params counted in VRAM "
+                f"({table_gib:.2f} GiB, sized at >= q8_0)"
+            )
+        else:
+            lines.append(
+                f"Not in VRAM: n-gram table {arch.host_params_billions:.2f}B params "
+                f"(up to {table_gib:.2f} GiB) in host RAM or streamed from disk "
+                "(llama.cpp mmap/lazy mode); --ngram-table gpu counts it"
+            )
+    if b.parallel_slots is not None:
+        if b.context_scope == "total":
+            lines.append(
+                f"Parallel slots: {b.parallel_slots}, context-scope=total: {b.context_length:,} "
+                f"tokens shared ({b.context_length // b.parallel_slots:,} per slot if partitioned)"
+            )
+        else:
+            lines.append(
+                f"Parallel slots: {b.parallel_slots}, context-scope=per-slot: "
+                f"{b.context_length:,} tokens each ({b.context_length * b.parallel_slots:,} total)"
+            )
+    return lines
+
+
+def _slots_suffix(b: VramBreakdown) -> str:
+    if b.parallel_slots is None:
+        return ""
+    return f" | slots={b.parallel_slots} ({b.context_scope})"
 
 
 def _breakdown_dict(b: VramBreakdown) -> dict[str, Any]:
@@ -42,6 +188,8 @@ def _breakdown_dict(b: VramBreakdown) -> dict[str, Any]:
         out["fits"] = b.fits
         out["headroom_gib"] = round(b.headroom_gib, 3) if b.headroom_gib is not None else None
         out["max_safe_context"] = b.max_safe_context
+    if b.has_extensions:
+        out["extensions"] = _extensions_dict(b)
     return out
 
 
@@ -50,7 +198,7 @@ def render_eval_table(b: VramBreakdown, *, tool_version: str) -> str:
     lines = [
         f"vram-sizer v{tool_version} | model={b.model_name} ({b.params_billions:.2f}B) | "
         f"weights={b.weight_quant} | kv={b.kv_quant} | ctx={b.context_length:,} | "
-        f"batch={b.batch_size}",
+        f"batch={b.batch_size}{_slots_suffix(b)}",
         "-" * 74,
         f"{'COMPONENT':<24}  {'GIB':>10}  {'MIB':>12}  {'BYTES':>18}",
         "-" * 74,
@@ -67,6 +215,7 @@ def render_eval_table(b: VramBreakdown, *, tool_version: str) -> str:
         f"KV-cache rate: {b.kv_bytes_per_token:,} B/token "
         f"({b.kv_bytes_per_token / 1024.0:.1f} KiB/token)",
     ]
+    lines.extend(extension_lines(b))
     if b.vram_limit_gib is not None and b.headroom_gib is not None:
         status = "FITS" if b.fits else "OOM_RISK"
         lines.append(
@@ -82,7 +231,7 @@ def render_eval_table(b: VramBreakdown, *, tool_version: str) -> str:
 def render_eval_json(b: VramBreakdown, *, tool_version: str) -> str:
     """Render deterministic schema-versioned JSON for `eval`."""
     payload: dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": _schema_version(b),
         "tool": "vram-sizer",
         "tool_version": tool_version,
         "command": "eval",
@@ -101,7 +250,8 @@ def render_matrix_table(
     limit_str = f" | limit={first.vram_limit_gib:.2f} GiB" if first.vram_limit_gib else ""
     lines = [
         f"vram-sizer v{tool_version} | model={first.model_name} ({first.params_billions:.2f}B) | "
-        f"weights={first.weight_quant} | kv={first.kv_quant} | batch={first.batch_size}{limit_str}",
+        f"weights={first.weight_quant} | kv={first.kv_quant} | batch={first.batch_size}"
+        f"{_slots_suffix(first)}{limit_str}",
     ]
 
     has_limit = first.vram_limit_gib is not None
@@ -138,6 +288,7 @@ def render_matrix_table(
             f"Max safe context at {first.vram_limit_gib:.2f} GiB: "
             f"{first.max_safe_context:,} tokens (largest fitting row: {best})"
         )
+    lines.extend(extension_lines(first))
     return "\n".join(lines)
 
 
@@ -149,7 +300,7 @@ def render_matrix_json(
     """Render deterministic schema-versioned JSON for `matrix`."""
     first = rows[0].breakdown
     payload: dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": _schema_version(first),
         "tool": "vram-sizer",
         "tool_version": tool_version,
         "command": "matrix",
@@ -165,7 +316,7 @@ def render_matrix_json(
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
-def render_presets_table(presets: tuple[ModelArchitecture, ...]) -> str:
+def render_presets_table(presets: tuple[ModelArchitecture, ...], *, extended: bool = False) -> str:
     """Render built-in model presets as an aligned ASCII table."""
     name_w = max(len("PRESET"), *(len(p.name) for p in presets))
     header = (
@@ -180,13 +331,36 @@ def render_presets_table(presets: tuple[ModelArchitecture, ...]) -> str:
             f"{p.name:<{name_w}}  {p.params_billions:>6.2f}B  {p.num_layers:>6}  "
             f"{p.num_kv_heads:>8}  {p.head_dim:>8}  {ctx_str:>9}  {p.display_name}"
         )
+    if extended:
+        notes = [_preset_note(p) for p in presets if p.is_extended]
+        if notes:
+            lines.extend([sep, *notes])
     return "\n".join(lines)
 
 
-def render_presets_json(presets: tuple[ModelArchitecture, ...]) -> str:
-    """Render built-in model presets as JSON."""
-    payload = [
-        {
+def _preset_note(p: ModelArchitecture) -> str:
+    parts: list[str] = []
+    if p.hybrid is not None:
+        parts.append(
+            f"KV-cache in {p.hybrid.kv_layers}/{p.num_layers} layers, "
+            f"{p.hybrid.recurrent_layers} recurrent "
+            f"({p.hybrid.recurrent_state_bytes_per_seq / MIB:.1f} MiB/seq)"
+        )
+    if p.moe is not None:
+        parts.append(
+            f"MoE {p.moe.num_experts} experts ({p.moe.experts_per_token} routed + "
+            f"{p.moe.shared_experts} shared per token)"
+        )
+    if p.host_params_billions > 0.0:
+        parts.append(f"n-gram table {p.host_params_billions:.2f}B host-resident")
+    return f"{p.name}: " + "; ".join(parts)
+
+
+def render_presets_json(presets: tuple[ModelArchitecture, ...], *, extended: bool = False) -> str:
+    """Render built-in model presets as JSON (`extended` adds an `extensions` object per row)."""
+    payload: list[dict[str, Any]] = []
+    for p in presets:
+        row: dict[str, Any] = {
             "name": p.name,
             "display_name": p.display_name,
             "params_billions": p.params_billions,
@@ -196,6 +370,7 @@ def render_presets_json(presets: tuple[ModelArchitecture, ...]) -> str:
             "head_dim": p.head_dim,
             "max_context": p.max_context,
         }
-        for p in presets
-    ]
+        if extended:
+            row["extensions"] = _architecture_dict(p)
+        payload.append(row)
     return json.dumps(payload, indent=2, ensure_ascii=False)

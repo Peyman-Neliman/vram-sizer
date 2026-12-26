@@ -5,6 +5,30 @@ All notable changes to `vram-sizer` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- `qwen-4-35b-a3b` preset (Qwen4-35B-A3B hybrid MoE), checked against the Hugging Face `config.json` at revision `a356675`: `num_experts_per_tok` 8, `num_key_value_heads` 2, `head_dim` 256, 10 of 40 attention layers.
+- Hybrid-attention sizing: only attention layers count toward the KV-cache; linear-attention layers add a fixed f32 recurrent state per sequence. Read from HF `layer_types`, `full_attention_interval` and `linear_*` keys, or native `kv_layers`.
+- MoE awareness: expert counts and routed-expert weights from presets and HF configs; `--cpu-moe` / `--n-cpu-moe N` move routed experts to system RAM (mirrors llama.cpp).
+- `--parallel-slots N` with `--context-scope per-slot|total` for llama.cpp `-np`, `OLLAMA_NUM_PARALLEL` and vLLM `--max-num-seqs`; `--ngram-table host|gpu`; `presets --extended`.
+- Warnings with stable IDs: `VS-W101` (`--params` looks like an active-parameter count), `VS-W102` (unusable layer metadata, sized conservatively), `VS-W103` (`--n-cpu-moe` clamped), `VS-W104` (`--params` includes the host-resident n-gram table), `VS-W105` (MLA not modelled).
+- `-m` accepts a downloaded HF model folder and reads its `config.json`.
+- JSON `schema_version: "1.1"` (1.0 plus an `extensions` object), emitted only when these features are used; every v0.1.x invocation still emits schema 1.0 byte for byte (golden test over 74 recorded v0.1.2 invocations).
+
+### Changed
+- HF configs with hybrid `layer_types` (Qwen3-Next, Qwen3.5/3.6, Qwen4) no longer over-count the KV-cache 4x.
+
+### Fixed
+- Multimodal HF configs that nest the text model under `text_config` (Gemma 3, Mistral 3, Qwen3.5/4) load instead of failing with "Field 'num_layers' must be a positive integer".
+- A `.gguf` (or any huge file) passed to `-m` is rejected after reading at most 4 bytes, instead of being read whole into memory before the 5 MiB check.
+- Deeply nested JSON, unreadable files, and finite-but-huge numbers (`--vram-limit 1e300`, 400-digit `-c`) exit `2` with a one-line error instead of a traceback with exit `1`; a last-resort guard does the same for any unexpected error (`VS-E109`).
+- UTF-16 config files (Windows PowerShell 5.1 `>`) get a re-save hint.
+
+### Security
+- Home-path redaction now covers `\\wsl$\…\home\<user>`, `\\wsl.localhost\…`, `\\host\C$\Users\<user>`, `/mnt/c/Users/<user>`, user names with spaces, and the doubled backslashes of `repr()` paths in OS error messages.
+- Model and display names from untrusted configs or file names are stripped of terminal control and bidi characters and secret-redacted before printing.
+
 ## [0.1.2] - 2026-12-20
 
 ### Fixed

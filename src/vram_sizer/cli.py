@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import sys
+import traceback
 from collections.abc import Sequence
 
 from vram_sizer import __version__
@@ -24,8 +25,8 @@ from vram_sizer.formatters import (
     render_presets_json,
     render_presets_table,
 )
-from vram_sizer.models import ExitCode, ValidationError
-from vram_sizer.redactor import redact_text
+from vram_sizer.models import ExitCode, ModelArchitecture, ValidationError, VramBreakdown
+from vram_sizer.redactor import redact_text, sanitize_label
 
 
 def configure_utf8_streams() -> None:
@@ -35,6 +36,74 @@ def configure_utf8_streams() -> None:
         if callable(reconfigure):
             with contextlib.suppress(OSError):
                 reconfigure(encoding="utf-8", errors="replace")
+
+
+def _add_v020_flags(sub: argparse.ArgumentParser) -> None:
+    """Concurrency, expert-offload and n-gram flags shared by `eval` and `matrix`."""
+    sub.add_argument(
+        "--parallel-slots",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Concurrent server slots (llama.cpp -np, OLLAMA_NUM_PARALLEL, vLLM --max-num-seqs); "
+            "each slot adds its own recurrent state. Use instead of --batch-size."
+        ),
+    )
+    sub.add_argument(
+        "--context-scope",
+        choices=("per-slot", "total"),
+        default=None,
+        help=(
+            "With --parallel-slots: the context is per slot (Ollama num_ctx, vLLM; default) "
+            "or one pool shared by all slots (llama.cpp -c)."
+        ),
+    )
+    offload = sub.add_mutually_exclusive_group()
+    offload.add_argument(
+        "--cpu-moe",
+        action="store_true",
+        help="Keep every routed MoE expert in system RAM (llama.cpp --cpu-moe).",
+    )
+    offload.add_argument(
+        "--n-cpu-moe",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Keep the routed experts of N MoE layers in system RAM (llama.cpp --n-cpu-moe).",
+    )
+    sub.add_argument(
+        "--ngram-table",
+        choices=("host", "gpu"),
+        default=None,
+        help="Where an n-gram embedding table (Qwen4 engram) lives (default: host, not in VRAM).",
+    )
+
+
+def _cpu_moe_layers(args: argparse.Namespace, arch: ModelArchitecture) -> int | None:
+    if args.cpu_moe:
+        return arch.moe.moe_layers if arch.moe is not None else 1  # 1 -> clean VS-E103
+    layers: int | None = args.n_cpu_moe
+    return layers
+
+
+def _print_warnings(b: VramBreakdown) -> None:
+    for diagnostic in b.warnings:
+        print(diagnostic.render(), file=sys.stderr)
+
+
+def _debug_architecture(arch: ModelArchitecture) -> None:
+    parts = [f"kv_layers={arch.kv_layers}/{arch.num_layers}"]
+    if arch.hybrid is not None:
+        parts.append(f"recurrent_state={arch.hybrid.recurrent_state_bytes_per_seq} B/seq")
+    if arch.moe is not None:
+        parts.append(
+            f"experts={arch.moe.num_experts} top_k={arch.moe.experts_per_token} "
+            f"expert_params={arch.moe.expert_params_billions:.3f}B"
+        )
+    if arch.host_params_billions > 0.0:
+        parts.append(f"host_params={arch.host_params_billions:.3f}B")
+    print(f"[debug] architecture: {' '.join(parts)}", file=sys.stderr)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -120,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional parameter count override in billions (useful for HF config.json).",
     )
+    _add_v020_flags(eval_p)
     eval_p.add_argument(
         "--json",
         action="store_true",
@@ -198,6 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional parameter count override in billions.",
     )
+    _add_v020_flags(mat_p)
     mat_p.add_argument(
         "--json",
         action="store_true",
@@ -218,6 +289,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="sub_json",
         help="Emit machine-readable JSON.",
+    )
+    pre_p.add_argument(
+        "--extended",
+        action="store_true",
+        help="Include hybrid-attention, MoE and host-memory details.",
     )
 
     # version subcommand
@@ -243,12 +319,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"vram-sizer {__version__}")
         return int(ExitCode.CLEAN)
 
-    if args.subcommand == "presets":
-        presets = list_presets()
-        print(render_presets_json(presets) if as_json else render_presets_table(presets))
-        return int(ExitCode.CLEAN)
-
     try:
+        if args.subcommand == "presets":
+            presets = list_presets()
+            extended = bool(args.extended)
+            print(
+                render_presets_json(presets, extended=extended)
+                if as_json
+                else render_presets_table(presets, extended=extended)
+            )
+            return int(ExitCode.CLEAN)
+
         if args.subcommand == "eval":
             arch = load_architecture(args.model, params_override=args.params)
             if verbose:
@@ -256,6 +337,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"[debug] loaded {arch.name} from {arch.source}",
                     file=sys.stderr,
                 )
+                if arch.hybrid is not None or arch.moe is not None or arch.host_params_billions:
+                    _debug_architecture(arch)
             if arch.max_context is not None and args.context > arch.max_context:
                 print(
                     f"WARNING: context {args.context:,} exceeds {arch.name}'s trained maximum "
@@ -271,7 +354,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 kv_quant=args.kv_quant,
                 cuda_overhead_mib=args.cuda_overhead,
                 vram_limit_gib=args.vram_limit,
+                parallel_slots=args.parallel_slots,
+                context_scope=args.context_scope,
+                cpu_moe_layers=_cpu_moe_layers(args, arch),
+                ngram_table=args.ngram_table,
             )
+            _print_warnings(breakdown)
             print(
                 render_eval_json(breakdown, tool_version=__version__)
                 if as_json
@@ -288,6 +376,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"[debug] matrix for {arch.name} from {arch.source}",
                     file=sys.stderr,
                 )
+                if arch.hybrid is not None or arch.moe is not None or arch.host_params_billions:
+                    _debug_architecture(arch)
             if arch.max_context is not None and args.max_context > arch.max_context:
                 print(
                     f"WARNING: rows above {arch.max_context:,} tokens exceed {arch.name}'s "
@@ -304,7 +394,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 kv_quant=args.kv_quant,
                 cuda_overhead_mib=args.cuda_overhead,
                 vram_limit_gib=args.vram_limit,
+                parallel_slots=args.parallel_slots,
+                context_scope=args.context_scope,
+                cpu_moe_layers=_cpu_moe_layers(args, arch),
+                ngram_table=args.ngram_table,
             )
+            _print_warnings(rows[0].breakdown)
             print(
                 render_matrix_json(rows, tool_version=__version__)
                 if as_json
@@ -315,6 +410,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return int(ExitCode.CLEAN)
     except ValidationError as exc:
         print(f"ERROR: {redact_text(str(exc))}", file=sys.stderr)
+        return int(ExitCode.ERROR)
+    except Exception as exc:
+        # Last-resort guard: a traceback leaks home paths from frame filenames and exits 1,
+        # which callers read as "does not fit". Report a redacted one-liner and exit 2.
+        detail = sanitize_label(str(exc), max_chars=300)
+        print(f"ERROR: unexpected {type(exc).__name__}: {detail} [VS-E109]", file=sys.stderr)
+        if verbose:
+            print(redact_text(traceback.format_exc()), file=sys.stderr)
         return int(ExitCode.ERROR)
 
     parser.print_help()
