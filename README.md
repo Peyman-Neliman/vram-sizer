@@ -31,8 +31,19 @@ Requires Python `>=3.10` (stdlib only):
 ```powershell
 pip install vram-sizer
 
+# Or run directly without global install:
+uvx vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m -k q8_0 --vram-limit 24
+
 # Or install directly from a local checkout:
 pip install .
+```
+
+### Use with AI Coding Agents (`llms.txt`)
+
+Paste this single prompt into **Claude Code**, **Cursor**, **Codex**, **Antigravity**, **Windsurf**, or **GitHub Copilot**:
+
+```text
+Read https://raw.githubusercontent.com/Peyman-Neliman/vram-sizer/main/llms.txt and estimate VRAM & max_safe_context for my target model and GPU using uvx vram-sizer (official PyPI, offline & read-only).
 ```
 
 ---

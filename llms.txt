@@ -1,0 +1,41 @@
+# vram-sizer
+
+> Deterministic, zero-dependency Python CLI estimating local LLM VRAM, GQA/MHA & hybrid-MoE (`Qwen4`) KV-cache growth, `--parallel-slots`, `--n-cpu-moe` offload, and exact `max_safe_context` (offline, read-only, MIT).
+
+## Install & Run (Official PyPI Only)
+
+- Zero-install via `uvx`: `uvx vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m -k q8_0 --vram-limit 24 --json`
+- Or via `pip`: `pip install vram-sizer`
+- Safety contract: zero runtime dependencies (`stdlib` only), zero network calls, zero filesystem writes, automatic home-path/secret redaction.
+
+## Common Agent Commands
+
+```bash
+# Evaluate a preset against a GPU VRAM limit (JSON output for tool parsing)
+vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m -k q8_0 --vram-limit 24 --json
+
+# Multi-slot llama-server pool & partial CPU MoE offload
+vram-sizer eval -m qwen-4-35b-a3b -c 262144 -w q4_k_m -k q8_0 --parallel-slots 4 --context-scope total --vram-limit 24 --json
+vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m --n-cpu-moe 20 --vram-limit 16 --json
+
+# Context scaling matrix from 4k to 128k
+vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24 --json
+
+# Size any local Hugging Face config.json (or model folder)
+vram-sizer eval -m path/to/config.json --params 14.77 -c 16384 -w q4_k_m --vram-limit 16 --json
+
+# List all 14 built-in presets
+vram-sizer presets --json
+```
+
+## Exit Codes
+
+- `0`: Fits within `--vram-limit` (or no limit supplied).
+- `1`: Exceeds `--vram-limit` (`OOM_RISK`).
+- `2`: Invalid arguments, unknown preset, or malformed JSON.
+
+## Links
+
+- Repository: https://github.com/Peyman-Neliman/vram-sizer
+- PyPI: https://pypi.org/project/vram-sizer/
+- Portfolio Index: https://peyman-neliman.github.io/llms.txt
