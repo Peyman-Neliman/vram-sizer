@@ -170,7 +170,9 @@ def test_gguf_v2_v3_le_and_be_parse_exact_weights(
     assert rc_w == 0
     doc_w = json.loads(out_w)
     assert doc_w["result"]["weight_quant"] == "mxfp4"
-    assert doc_w["result"]["bytes"]["weights"] == round(8_000_000_000 * 0.53125)
+    assert doc_w["result"]["bytes"]["weights"] == round(
+        8_000_000_000 * WEIGHT_BYTES_PER_PARAM["mxfp4"]
+    )
 
 
 def test_gguf_o1_seek_skips_huge_arrays_and_tensor_payload(
@@ -466,11 +468,16 @@ def test_gguf_malformed_and_error_cases(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 def test_new_v030_quant_formats_rates_and_cli(capsys: pytest.CaptureFixture[str]) -> None:
-    assert WEIGHT_BYTES_PER_PARAM["mxfp4"] == pytest.approx(17 / 32)
-    assert WEIGHT_BYTES_PER_PARAM["nvfp4"] == pytest.approx(9 / 16)
-    assert WEIGHT_BYTES_PER_PARAM["iq4_xs"] == pytest.approx(136 / 256)
-    assert WEIGHT_BYTES_PER_PARAM["iq3_xxs"] >= 98 / 256
-    assert WEIGHT_BYTES_PER_PARAM["iq2_xxs"] >= 66 / 256
+    # Published file size (GB) and parameters (billions): estimating below it is a false FITS.
+    for quant, size_gb, params in (
+        ("iq4_xs", 4.48, 8.03),  # Llama-3-8B-Instruct
+        ("iq3_xxs", 3.27, 8.03),
+        ("iq2_xxs", 2.40, 8.03),
+        ("mxfp4", 12.1, 20.9),  # gpt-oss-20b
+        ("nvfp4", 23.4, 35.0),  # Qwen3.6-35B-A3B
+    ):
+        estimate_gb = WEIGHT_BYTES_PER_PARAM[quant] * params
+        assert size_gb <= estimate_gb <= size_gb * 1.02, quant
 
     for q in ("mxfp4", "nvfp4", "iq4_xs", "iq3_xxs", "iq2_xxs"):
         rc, out, err = _run(["eval", "-m", "llama-3-8b", "-w", q, "--json"], capsys)

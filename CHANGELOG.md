@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.0] - 2026-12-31
 
 ### Added
-- Pure-stdlib GGUF v2/v3 binary header & tensor-descriptor reader (`--gguf FILE` and `-m path/to/model.gguf`) supporting little-endian & v3 big-endian files, O(1) bounded skipping of large metadata arrays (`tokenizer.ggml.tokens`/`scores`), exact on-disk weight bytes from GGML tensor block layouts, MoE/hybrid SSM metadata extraction, and `-w` what-if overrides.
+- Pure-stdlib GGUF v2/v3 binary header & tensor-descriptor reader (`--gguf FILE` and `-m path/to/model.gguf`) supporting little-endian & v3 big-endian files, bounded skipping (without loading them into RAM) of large metadata arrays (`tokenizer.ggml.tokens`/`scores`), exact on-disk weight bytes from GGML tensor block layouts, MoE/hybrid SSM metadata extraction, and `-w` what-if overrides.
 - Supply-chain safety diagnostic `VS-W106`: inspects GGUF `tokenizer.chat_template` read-only in memory (never printing raw template text) and flags prompt-injection, shell-download-exec, or hidden Unicode Tag/Bidi markers.
 - Multi-part GGUF split shard notice `VS-W108` (`split.count > 1`).
-- New quantization formats calibrated to GGML block layouts: `mxfp4` (`0.53125`), `nvfp4` (`0.5625`), `iq4_xs` (`0.53125`), `iq3_xxs` (`0.3828125`), and `iq2_xxs` (`0.2578125`).
+- New quantization formats calibrated to published file sizes: `mxfp4` (`0.5800`), `nvfp4` (`0.6690`), `iq4_xs` (`0.5580`), `iq3_xxs` (`0.4090`), and `iq2_xxs` (`0.3000`).
 - Multi-GPU layer split planner (`--gpus 2x24` / `--gpus 16,12`) on `eval` and `matrix` with per-GPU CUDA overhead, per-GPU fit/headroom checks, and additive schema 1.1 `extensions.gpu_split[]`.
 - Windows WDDM shared-VRAM spill warning `VS-W107` when fitting utilization exceeds `90%` (automatic on extended/GGUF/multi-GPU runs, opt-in via `--warn-shared-vram` on classic v0.1.x invocations so all 74 v0.1.2 golden tests stay byte-identical).
 

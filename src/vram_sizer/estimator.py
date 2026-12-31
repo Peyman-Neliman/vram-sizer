@@ -77,9 +77,14 @@ _T = TypeVar("_T")
 #     Q4_K_M 4,920,739,168 B, Q4_0 4.68 GB, IQ3_XS 3.52 GB (Llama-3-8B), Q2_K 3.18 GB
 #   Qwen2.5-32B-Instruct (32.76B): Q6_K 26.89 GB, Q5_K_M 23.26 GB, Q4_K_M 19.85 GB,
 #     Q4_0 18.71 GB, Q2_K 12.3 GB
+#   Llama-3-8B-Instruct (8.03B): IQ4_XS 4.45-4.48 GB, IQ3_XXS 3.27 GB, IQ2_XXS 2.40 GB
+#   gpt-oss-20b (20.9B): MXFP4 GGUF 12.1 GB
+#   Qwen3.6-35B-A3B (35B): NVFP4 21.9-23.4 GB. Embeddings and output stay BF16 in NVFP4
+#     checkpoints, so small dense models are larger still (Llama-3.1-8B: 6.03 GB, 0.75).
 # Every rate is >= its block-format floor (Q8_0 34 B/32 w, Q4_0 18 B/32 w,
-# Q6_K 210 B/256 w, Q5_K 176 B/256 w, Q4_K 144 B/256 w, Q2_K 84 B/256 w); "_M"
-# mixes and the Q6_K output tensor push real files above those floors.
+# Q6_K 210 B/256 w, Q5_K 176 B/256 w, Q4_K 144 B/256 w, Q2_K 84 B/256 w, NVFP4 36 B/64 w,
+# MXFP4 17 B/32 w, IQ4_XS 136 B/256 w, IQ3_XXS 98 B/256 w, IQ2_XXS 66 B/256 w); "_M" mixes
+# and embedding/output tensors kept at a higher precision push real files above those floors.
 WEIGHT_BYTES_PER_PARAM: dict[str, float] = {
     "fp32": 4.0,
     "fp16": 2.0,
@@ -90,13 +95,13 @@ WEIGHT_BYTES_PER_PARAM: dict[str, float] = {
     "q5_k_m": 0.7140,
     "q4_k_m": 0.6130,
     "q4_0": 0.5830,
-    "nvfp4": 0.5625,
-    "mxfp4": 0.53125,
-    "iq4_xs": 0.53125,
+    "nvfp4": 0.6690,
+    "mxfp4": 0.5800,
+    "iq4_xs": 0.5580,
     "iq3_xs": 0.4385,
     "q2_k": 0.3960,
-    "iq3_xxs": 0.3828125,
-    "iq2_xxs": 0.2578125,
+    "iq3_xxs": 0.4090,
+    "iq2_xxs": 0.3000,
 }
 
 # llama.cpp KV-cache types also carry block scales.
