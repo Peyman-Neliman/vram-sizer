@@ -4,8 +4,17 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Peyman-Neliman/vram-sizer/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Peyman-Neliman/vram-sizer/blob/main/pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/vram-sizer.svg)](https://pypi.org/project/vram-sizer/)
 
-**Deterministic, zero-dependency CLI for estimating local LLM VRAM, KV-cache growth, and safe context headroom (GGUF/FP16/Q8/Q4).**
+**Check whether a local LLM fits on your GPU before downloading it — pure-stdlib GGUF v2/v3 header reader, KV-cache sizing, hybrid-MoE, and multi-GPU split planner.**
+
+Run directly with [uv](https://docs.astral.sh/uv/) (zero global install, 100% offline):
+
+```bash
+uvx vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
+# Or inspect a local GGUF header directly (reads metadata/tensors only, never loads weights):
+uvx vram-sizer eval --gguf model-Q4_K_M.gguf -c 16384 -k q8_0 --vram-limit 12
+```
 
 ![vram-sizer terminal demo](https://raw.githubusercontent.com/Peyman-Neliman/vram-sizer/main/examples/demo.gif)
 
@@ -28,7 +37,7 @@ Simple parameter-size rules of thumb ("32B Q4 ≈ 18 GB") routinely cause unexpe
 
 Requires Python `>=3.10` (stdlib only):
 
-```powershell
+```bash
 pip install vram-sizer
 
 # Or run directly without global install:
@@ -50,7 +59,7 @@ Read https://raw.githubusercontent.com/Peyman-Neliman/vram-sizer/main/llms.txt a
 
 ## Quickstart
 
-```powershell
+```bash
 # Evaluate a single model configuration against a GPU VRAM limit
 vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
 
@@ -96,7 +105,7 @@ All outputs below were captured verbatim from running `vram-sizer`.
 
 ### 1. Single-Config Evaluation (`eval` — Exceeds 24 GiB with FP16 KV-Cache, `exit 1`)
 
-```powershell
+```bash
 vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
 ```
 
@@ -118,7 +127,7 @@ Limit check (24.00 GiB): OOM_RISK | headroom=-3.70 GiB | max_safe_context=17,601
 
 ### 2. Context Scaling Matrix (`matrix` — Switching KV-Cache to `q8_0`, `exit 0`)
 
-```powershell
+```bash
 vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24
 ```
 
@@ -140,7 +149,7 @@ Max safe context at 24.00 GiB: 33,132 tokens (largest fitting row: 32,768)
 
 ### 3. Hybrid MoE with Parallel Slots (`eval` — Qwen4-35B-A3B, 4 llama.cpp slots, `exit 0`)
 
-```powershell
+```bash
 vram-sizer eval -m qwen-4-35b-a3b -c 131072 -w q4_k_m -k q8_0 --parallel-slots 4 --context-scope total --vram-limit 24
 ```
 
@@ -168,7 +177,7 @@ Limit check (24.00 GiB): FITS | headroom=+1.26 GiB | max_safe_context=241,265
 
 ### 4. Multi-GPU Split Planning (`eval --gpus 2x24` — Llama 3.3 70B with WDDM >90% `VS-W107` Notice, `exit 0`)
 
-```powershell
+```bash
 vram-sizer eval -m llama-3.3-70b -c 8192 -w q4_k_m -k q8_0 --gpus 2x24
 ```
 
@@ -193,7 +202,7 @@ Limit check (48.00 GiB): FITS | headroom=+4.39 GiB | max_safe_context=35,299
 
 ### 5. Bundled Open-Weight Model Presets (`presets`)
 
-```powershell
+```bash
 vram-sizer presets
 ```
 
@@ -260,6 +269,23 @@ When any of these features is in play, `--json` output reports `schema_version: 
 - **`v0.3.0`:** Pure-stdlib GGUF v2/v3 header & tensor-descriptor reader (`--gguf` / `-m model.gguf`) with bounded array skipping (without loading token arrays into RAM), `VS-W106` supply-chain `chat_template` safety inspection, fail-closed `VS-E113` (unknown tensor type in partial GGUF) and `VS-E114` (single-shard VRAM limit guard), `mxfp4`/`nvfp4`/`iq4_xs`/`iq3_xxs`/`iq2_xxs` quants, multi-GPU split planning (`--gpus`), Windows WDDM >90% `VS-W107` warning, and Policy P1 network-safe path resolution (`VS-E112`).
 - **`v0.5.0`:** MLA (Multi-Head Latent Attention, e.g., DeepSeek-V3/R1 full) and sliding-window KV-cache modes.
 - **`v1.0.0`:** Stabilized `schema_version: "1.0"` JSON contract and long-term SemVer guarantee.
+
+---
+
+## Related Tools
+
+- [rulesmd-lint](https://github.com/Peyman-Neliman/rulesmd-lint) — Lint `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, and Agent Skills offline.
+- [mcp-schema-budget](https://github.com/Peyman-Neliman/mcp-schema-budget) — Audit MCP tool schemas and skills for token bloat.
+- [agent-transcript-audit](https://github.com/Peyman-Neliman/agent-transcript-audit) — Audit AI coding-agent transcripts for silent loops and token burn.
+- [win-mcp-doctor](https://github.com/Peyman-Neliman/win-mcp-doctor) — Diagnose Windows & cross-client MCP configs and logs.
+
+---
+
+## Feedback
+
+Notice a discrepancy against real hardware measurements on Ollama, llama.cpp, LM Studio, or vLLM? [Open an issue](https://github.com/Peyman-Neliman/vram-sizer/issues) with your model, quant, and observed VRAM. Follow [@peyman_jafary on X](https://x.com/peyman_jafary) for updates.
+
+If `vram-sizer` is useful to you, a GitHub star helps other developers find it.
 
 ---
 
