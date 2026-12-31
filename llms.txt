@@ -1,6 +1,6 @@
 # vram-sizer
 
-> Deterministic, zero-dependency Python CLI estimating local LLM VRAM, GQA/MHA & hybrid-MoE (`Qwen4`) KV-cache growth, `--parallel-slots`, `--n-cpu-moe` offload, and exact `max_safe_context` (offline, read-only, MIT).
+> Deterministic, zero-dependency Python CLI estimating local LLM VRAM from presets, HF `config.json`, or local GGUF v2/v3 headers (`--gguf`), with MXFP4/NVFP4/IQ quants, multi-GPU `--gpus`, hybrid-MoE, and `max_safe_context` (offline, read-only, MIT).
 
 ## Install & Run (Official PyPI Only)
 
@@ -11,18 +11,17 @@
 ## Common Agent Commands
 
 ```bash
-# Evaluate a preset against a GPU VRAM limit (JSON output for tool parsing)
-vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m -k q8_0 --vram-limit 24 --json
+# Size a local GGUF v2/v3 file directly (reads header + tensor descriptors only)
+vram-sizer eval --gguf path/to/model.gguf -c 16384 -k q8_0 --vram-limit 12 --json
 
-# Multi-slot llama-server pool & partial CPU MoE offload
-vram-sizer eval -m qwen-4-35b-a3b -c 262144 -w q4_k_m -k q8_0 --parallel-slots 4 --context-scope total --vram-limit 24 --json
-vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m --n-cpu-moe 20 --vram-limit 16 --json
+# Multi-GPU split planning (homogeneous 2x24 or asymmetric 16,12)
+vram-sizer eval -m llama-3.3-70b -c 8192 -w q4_k_m -k q8_0 --gpus 2x24 --json
+
+# Evaluate a preset (supports mxfp4, nvfp4, iq4_xs, q4_k_m, --parallel-slots, --n-cpu-moe)
+vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w mxfp4 -k q8_0 --vram-limit 24 --json
 
 # Context scaling matrix from 4k to 128k
 vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24 --json
-
-# Size any local Hugging Face config.json (or model folder)
-vram-sizer eval -m path/to/config.json --params 14.77 -c 16384 -w q4_k_m --vram-limit 16 --json
 
 # List all 14 built-in presets
 vram-sizer presets --json

@@ -5,6 +5,21 @@ All notable changes to `vram-sizer` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- Pure-stdlib GGUF v2/v3 binary header & tensor-descriptor reader (`--gguf FILE` and `-m path/to/model.gguf`) supporting little-endian & v3 big-endian files, O(1) bounded skipping of large metadata arrays (`tokenizer.ggml.tokens`/`scores`), exact on-disk weight bytes from GGML tensor block layouts, MoE/hybrid SSM metadata extraction, and `-w` what-if overrides.
+- Supply-chain safety diagnostic `VS-W106`: inspects GGUF `tokenizer.chat_template` read-only in memory (never printing raw template text) and flags prompt-injection, shell-download-exec, or hidden Unicode Tag/Bidi markers.
+- Multi-part GGUF split shard notice `VS-W108` (`split.count > 1`).
+- New quantization formats calibrated to GGML block layouts: `mxfp4` (`0.53125`), `nvfp4` (`0.5625`), `iq4_xs` (`0.53125`), `iq3_xxs` (`0.3828125`), and `iq2_xxs` (`0.2578125`).
+- Multi-GPU layer split planner (`--gpus 2x24` / `--gpus 16,12`) on `eval` and `matrix` with per-GPU CUDA overhead, per-GPU fit/headroom checks, and additive schema 1.1 `extensions.gpu_split[]`.
+- Windows WDDM shared-VRAM spill warning `VS-W107` when fitting utilization exceeds `90%` (automatic on extended/GGUF/multi-GPU runs, opt-in via `--warn-shared-vram` on classic v0.1.x invocations so all 74 v0.1.2 golden tests stay byte-identical).
+
+### Security & Hardening
+- Policy P1 network-safe path resolution (`_paths.py`): blocks UNC (`\\server\share`), `\\wsl$\`, NT `GLOBALROOT`/MUP prefixes, mapped Windows remote drives (`GetDriveTypeW == 4`), and symlinks/junctions targeting network shares (`VS-E112`) with zero OS filesystem probes.
+- Strict fail-closed GGUF sizing guards: `VS-E113` rejects partial/header-only GGUF files containing unknown tensor types under `-w gguf`, and `VS-E114` rejects `--vram-limit` fit checks on an individual split shard unless full-model `--params` and `-w` are supplied.
+- Extended `redactor.py` to strip invisible Unicode Tags (`U+E0000-U+E007F`), Variation Selectors Supplement, and zero-width characters, redact assignment-embedded secrets in linear time, and exit silently with code `2` on closed pipes (`BrokenPipeError`).
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

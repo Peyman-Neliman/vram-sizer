@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import Any, TypeVar
 
+from vram_sizer._paths import is_network_path, safe_resolve
+from vram_sizer.gguf import GGUF_MAGIC, load_gguf_architecture
 from vram_sizer.models import (
     GIB,
     MIB,
     Diagnostic,
+    GpuSplit,
     HybridLayout,
     MatrixRow,
     ModelArchitecture,
@@ -34,7 +37,8 @@ MAX_BATCH_SIZE = 1 << 20
 MAX_PARAMS_BILLIONS = 1_000_000.0
 MAX_OVERHEAD_MIB = float(1 << 30)
 MAX_VRAM_LIMIT_GIB = float(1 << 30)
-GGUF_MAGIC = b"GGUF"
+MAX_GPU_COUNT = 64
+WDDM_SHARED_VRAM_THRESHOLD = 0.90
 _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 # llama.cpp keeps the Gated DeltaNet / SSM state (its R and S caches) in f32, whatever
@@ -86,8 +90,13 @@ WEIGHT_BYTES_PER_PARAM: dict[str, float] = {
     "q5_k_m": 0.7140,
     "q4_k_m": 0.6130,
     "q4_0": 0.5830,
+    "nvfp4": 0.5625,
+    "mxfp4": 0.53125,
+    "iq4_xs": 0.53125,
     "iq3_xs": 0.4385,
     "q2_k": 0.3960,
+    "iq3_xxs": 0.3828125,
+    "iq2_xxs": 0.2578125,
 }
 
 # llama.cpp KV-cache types also carry block scales.
@@ -502,24 +511,157 @@ def load_preset(name: str, *, params_override: float | None = None) -> ModelArch
     )
 
 
+def parse_gpu_spec(spec: str) -> tuple[float, ...]:
+    """Parse a multi-GPU VRAM specification such as '2x24' or '16,12' into GiB limits."""
+    cleaned = spec.strip()
+    if not cleaned:
+        raise ValidationError(
+            "--gpus specification cannot be empty (e.g. '2x24' or '16,12'). [VS-E111]"
+        )
+
+    limits: list[float] = []
+    for part in cleaned.split(","):
+        token = part.strip().lower()
+        if not token:
+            raise ValidationError(
+                f"Invalid --gpus entry in '{spec}'; "
+                "expected 'NxGiB' or comma-separated GiB values. [VS-E111]"
+            )
+        if "x" in token:
+            pieces = token.split("x")
+            if len(pieces) != 2 or not pieces[0].strip() or not pieces[1].strip():
+                raise ValidationError(
+                    f"Invalid --gpus multiplier '{part.strip()}'; "
+                    "expected format like '2x24'. [VS-E111]"
+                )
+            try:
+                count = int(pieces[0].strip())
+                gib = float(pieces[1].strip())
+            except ValueError:
+                raise ValidationError(
+                    f"Invalid --gpus multiplier '{part.strip()}'; "
+                    "expected integer count and GiB. [VS-E111]"
+                ) from None
+            if count <= 0 or count > MAX_GPU_COUNT:
+                raise ValidationError(
+                    f"--gpus count must be between 1 and {MAX_GPU_COUNT}. [VS-E111]"
+                )
+            if not math.isfinite(gib) or gib <= 0.0 or gib > MAX_VRAM_LIMIT_GIB:
+                raise ValidationError(
+                    f"--gpus VRAM value must be finite and at most "
+                    f"{MAX_VRAM_LIMIT_GIB:,.0f} GiB. [VS-E111]"
+                )
+            if len(limits) + count > MAX_GPU_COUNT:
+                raise ValidationError(f"Total GPU count cannot exceed {MAX_GPU_COUNT}. [VS-E111]")
+            limits.extend([gib] * count)
+        else:
+            try:
+                gib = float(token)
+            except ValueError:
+                raise ValidationError(
+                    f"Invalid --gpus VRAM value '{part.strip()}'; "
+                    "expected positive GiB number. [VS-E111]"
+                ) from None
+            if not math.isfinite(gib) or gib <= 0.0 or gib > MAX_VRAM_LIMIT_GIB:
+                raise ValidationError(
+                    f"--gpus VRAM value must be finite and at most "
+                    f"{MAX_VRAM_LIMIT_GIB:,.0f} GiB. [VS-E111]"
+                )
+            if len(limits) + 1 > MAX_GPU_COUNT:
+                raise ValidationError(f"Total GPU count cannot exceed {MAX_GPU_COUNT}. [VS-E111]")
+            limits.append(gib)
+
+    return tuple(limits)
+
+
+def _apportion_integer(total: int, weights: Sequence[float]) -> list[int]:
+    """Deterministically apportion an integer across buckets via largest-remainder."""
+    if total <= 0 or not weights:
+        return [0] * len(weights)
+    w_sum = sum(weights)
+    if w_sum <= 0.0:
+        w_eff = [1.0] * len(weights)
+        w_sum = float(len(weights))
+    else:
+        w_eff = list(weights)
+    exact = [total * (w / w_sum) for w in w_eff]
+    floors = [math.floor(x) for x in exact]
+    remainder = total - sum(floors)
+    order = sorted(
+        range(len(weights)), key=lambda i: (exact[i] - floors[i], w_eff[i], -i), reverse=True
+    )
+    for idx in order[:remainder]:
+        floors[idx] += 1
+    return floors
+
+
+def _plan_gpu_splits(
+    gpu_limits: tuple[float, ...],
+    num_layers: int,
+    weight_bytes: int,
+    kv_cache_bytes: int,
+    overhead_per_gpu_bytes: int,
+) -> tuple[GpuSplit, ...]:
+    """Distribute layers, weights, and KV-cache proportionally across GPUs."""
+    avail = [max(0.0, limit * GIB - overhead_per_gpu_bytes) for limit in gpu_limits]
+    cap_weights = avail if sum(avail) > 0.0 else list(gpu_limits)
+    layer_counts = _apportion_integer(num_layers, cap_weights)
+    share_weights = [float(lc) for lc in layer_counts]
+    weight_shares = _apportion_integer(weight_bytes, share_weights)
+    kv_shares = _apportion_integer(kv_cache_bytes, share_weights)
+
+    splits: list[GpuSplit] = []
+    for idx, limit_gib in enumerate(gpu_limits):
+        w_b = weight_shares[idx]
+        kv_b = kv_shares[idx]
+        tot_b = w_b + kv_b + overhead_per_gpu_bytes
+        splits.append(
+            GpuSplit(
+                gpu_index=idx,
+                limit_gib=limit_gib,
+                layers=layer_counts[idx],
+                weight_bytes=w_b,
+                kv_cache_bytes=kv_b,
+                cuda_overhead_bytes=overhead_per_gpu_bytes,
+                total_bytes=tot_b,
+            )
+        )
+    return tuple(splits)
+
+
 def load_architecture(
     model_or_path: str,
     *,
     params_override: float | None = None,
+    require_gguf: bool = False,
 ) -> ModelArchitecture:
-    """Resolve either a built-in preset slug or a custom JSON / HuggingFace config.json file."""
+    """Resolve a built-in preset slug, custom JSON / HF config.json, or GGUF v2/v3 file."""
     cleaned = model_or_path.strip()
     if not cleaned:
         raise ValidationError("Model preset name or JSON file path cannot be empty.")
 
+    if is_network_path(cleaned):
+        raise ValidationError(
+            f"Refusing to access network or remote path '{redact_path(cleaned)}' "
+            "(offline read-only policy). [VS-E112]"
+        )
+
     raw_map = _load_presets_raw()
-    if cleaned.lower() in raw_map:
+    if not require_gguf and cleaned.lower() in raw_map:
         return load_preset(cleaned.lower(), params_override=params_override)
 
     candidate = Path(cleaned)
     looks_like_path = (
-        cleaned.lower().endswith(".json") or "/" in cleaned or "\\" in cleaned or candidate.exists()
+        require_gguf
+        or cleaned.lower().endswith((".json", ".gguf"))
+        or "/" in cleaned
+        or "\\" in cleaned
     )
+    if not looks_like_path:
+        # Check if a local file in cwd matches, safely without probing network targets.
+        resolved_probe = safe_resolve(candidate)
+        if resolved_probe.exists():
+            looks_like_path = True
     if not looks_like_path:
         available = ", ".join(sorted(raw_map))
         raise ValidationError(
@@ -527,14 +669,26 @@ def load_architecture(
             "or pass a path to a custom JSON config file."
         )
 
+    resolved = safe_resolve(candidate)
     model_name = candidate.stem
-    if candidate.is_dir() and (candidate / "config.json").is_file():
-        model_name = candidate.name  # a downloaded HF model folder
-        candidate = candidate / "config.json"
-    elif not candidate.is_file():
+    if not require_gguf and resolved.is_dir():
+        # Resolve before probing: `is_file()` follows a config.json symlinked to a share.
+        nested = safe_resolve(resolved / "config.json")
+        if nested.is_file():
+            model_name = candidate.name  # a downloaded HF model folder
+            resolved = nested
+    if not resolved.is_file():
+        if require_gguf:
+            raise ValidationError(f"GGUF model file not found: {redact_path(cleaned)} [VS-E106]")
         raise ValidationError(f"Custom model JSON file not found: {redact_path(cleaned)}")
 
-    raw_bytes = _read_bounded(candidate, redact_path(cleaned))
+    shown = redact_path(cleaned)
+    if require_gguf or resolved.suffix.lower() == ".gguf":
+        return load_gguf_architecture(resolved, shown, params_override=params_override)
+
+    raw_bytes = _read_bounded_or_gguf(resolved, shown)
+    if raw_bytes is None:
+        return load_gguf_architecture(resolved, shown, params_override=params_override)
 
     try:
         decoded = raw_bytes.decode("utf-8-sig")
@@ -546,22 +700,22 @@ def load_architecture(
                 "re-save it as UTF-8, e.g. Set-Content -Encoding utf8)"
             )
         raise ValidationError(
-            f"Invalid UTF-8 in model JSON '{redact_path(cleaned)}': {exc.reason}{hint}"
+            f"Invalid UTF-8 in model JSON '{shown}': {exc.reason}{hint}"
         ) from None
 
     try:
         payload = json.loads(decoded)
     except json.JSONDecodeError as exc:
         raise ValidationError(
-            f"Malformed JSON in '{redact_path(cleaned)}' at line {exc.lineno}: {exc.msg}"
+            f"Malformed JSON in '{shown}' at line {exc.lineno}: {exc.msg}"
         ) from None
     except RecursionError:
         raise ValidationError(
-            f"Model JSON '{redact_path(cleaned)}' is nested too deeply to parse. [VS-E107]"
+            f"Model JSON '{shown}' is nested too deeply to parse. [VS-E107]"
         ) from None
 
     if not isinstance(payload, dict):
-        raise ValidationError(f"Model JSON '{redact_path(cleaned)}' must be a JSON object.")
+        raise ValidationError(f"Model JSON '{shown}' must be a JSON object.")
 
     return _architecture_from_dict(
         model_name,
@@ -571,16 +725,13 @@ def load_architecture(
     )
 
 
-def _read_bounded(candidate: Path, shown: str) -> bytes:
-    """Read at most MAX_CONFIG_BYTES; never slurp a multi-GB file (e.g. a .gguf) into memory."""
+def _read_bounded_or_gguf(candidate: Path, shown: str) -> bytes | None:
+    """Read at most MAX_CONFIG_BYTES; return None if the first 4 bytes are GGUF magic."""
     try:
         with candidate.open("rb") as fh:
             head = fh.read(len(GGUF_MAGIC))
             if head == GGUF_MAGIC:
-                raise ValidationError(
-                    f"'{shown}' is a GGUF model file, not an architecture JSON; use a built-in "
-                    "preset or the model's config.json (GGUF headers are not read). [VS-E106]"
-                )
+                return None
             if os.fstat(fh.fileno()).st_size > MAX_CONFIG_BYTES:
                 raise ValidationError(
                     f"Model JSON file exceeds {MAX_CONFIG_BYTES} byte limit: {shown}"
@@ -608,6 +759,8 @@ def calculate_vram(
     context_scope: str | None = None,
     cpu_moe_layers: int | None = None,
     ngram_table: str | None = None,
+    gpu_limits: Sequence[float] | None = None,
+    warn_shared_vram: bool = False,
 ) -> VramBreakdown:
     """Compute exact deterministic VRAM requirements for weights, KV-cache, and overhead.
 
@@ -639,7 +792,12 @@ def calculate_vram(
         )
 
     wq = weight_quant.strip().lower()
-    if wq not in WEIGHT_BYTES_PER_PARAM:
+    if wq == "gguf":
+        if arch.gguf is None:
+            raise ValidationError(
+                "Weight quantization 'gguf' requires a GGUF model file. [VS-E106]"
+            )
+    elif wq not in WEIGHT_BYTES_PER_PARAM:
         opts = ", ".join(WEIGHT_BYTES_PER_PARAM)
         raise ValidationError(f"Invalid weight quantization '{weight_quant}'. Supported: {opts}")
 
@@ -654,6 +812,36 @@ def calculate_vram(
         raise ValidationError(
             f"vram_limit_gib must be at most {MAX_VRAM_LIMIT_GIB:,.0f}. [VS-E105]"
         )
+
+    gpu_tuple: tuple[float, ...] = ()
+    if gpu_limits is not None:
+        if vram_limit_gib is not None:
+            raise ValidationError("Use either --vram-limit or --gpus, not both. [VS-E111]")
+        gpu_tuple = tuple(float(g) for g in gpu_limits)
+        if not gpu_tuple or len(gpu_tuple) > MAX_GPU_COUNT:
+            raise ValidationError(
+                f"gpu_limits must contain between 1 and {MAX_GPU_COUNT} GPU capacities. [VS-E111]"
+            )
+        for limit_val in gpu_tuple:
+            if not math.isfinite(limit_val) or limit_val <= 0.0 or limit_val > MAX_VRAM_LIMIT_GIB:
+                raise ValidationError(
+                    f"Each GPU limit must be finite and at most "
+                    f"{MAX_VRAM_LIMIT_GIB:,.0f} GiB. [VS-E111]"
+                )
+
+    if arch.gguf is not None:
+        if wq == "gguf" and not arch.gguf.weights_known:
+            raise ValidationError(
+                "This GGUF file cannot size its own weights (no tensor data, or tensor types "
+                "unknown to this version in a partial file); pass -w <quant>. [VS-E113]"
+            )
+        partial = wq == "gguf" or not arch.gguf.params_known
+        if arch.gguf.split_count > 1 and partial and (vram_limit_gib is not None or gpu_tuple):
+            raise ValidationError(
+                f"Shard {arch.gguf.split_index + 1} of {arch.gguf.split_count} alone cannot answer "
+                "a VRAM limit check; pass --params <total billions> and -w <quant> to size the "
+                "whole model. [VS-E114]"
+            )
 
     warnings: list[Diagnostic] = list(arch.notes)
 
@@ -726,15 +914,36 @@ def calculate_vram(
             )
     ngram_on_gpu = ngram_table == "gpu"
 
-    rate = WEIGHT_BYTES_PER_PARAM[wq]
     offloaded_expert_bytes = 0
-    if offload_layers == 0:
-        weight_bytes = round(arch.params_billions * 1_000_000_000 * rate)  # v0.1.x expression
+    if wq == "gguf":
+        assert arch.gguf is not None
+        exact_bytes = arch.gguf.exact_weight_bytes
+        if offload_layers == 0:
+            weight_bytes = exact_bytes
+        else:
+            assert arch.moe is not None
+            if arch.gguf.expert_weight_bytes > 0:
+                offloaded_expert_bytes = (
+                    arch.gguf.expert_weight_bytes * offload_layers // arch.moe.moe_layers
+                )
+            else:
+                offload_frac = min(
+                    1.0,
+                    (arch.moe.expert_params_billions * offload_layers / arch.moe.moe_layers)
+                    / arch.params_billions,
+                )
+                offloaded_expert_bytes = round(exact_bytes * offload_frac)
+            weight_bytes = max(0, exact_bytes - offloaded_expert_bytes)
+        rate = WEIGHT_BYTES_PER_PARAM["q8_0"]
     else:
-        assert arch.moe is not None
-        offloaded = arch.moe.expert_params_billions * offload_layers / arch.moe.moe_layers
-        weight_bytes = round((arch.params_billions - offloaded) * 1_000_000_000 * rate)
-        offloaded_expert_bytes = round(offloaded * 1_000_000_000 * rate)
+        rate = WEIGHT_BYTES_PER_PARAM[wq]
+        if offload_layers == 0:
+            weight_bytes = round(arch.params_billions * 1_000_000_000 * rate)  # v0.1.x expression
+        else:
+            assert arch.moe is not None
+            offloaded = arch.moe.expert_params_billions * offload_layers / arch.moe.moe_layers
+            weight_bytes = round((arch.params_billions - offloaded) * 1_000_000_000 * rate)
+            offloaded_expert_bytes = round(offloaded * 1_000_000_000 * rate)
     # GGUF builds store the table at q8_0 or a ~5-bit type independently of the main weights:
     # never size it below q8_0 so a GPU placement is not under-estimated.
     ngram_table_bytes = round(
@@ -758,17 +967,84 @@ def calculate_vram(
     kv_bytes_per_token += indexer_bytes_per_token
     recurrent_state_bytes = sequences * recurrent_per_seq
     kv_cache_bytes = context_length * kv_multiplier * kv_bytes_per_token + recurrent_state_bytes
-    cuda_overhead_bytes = round(cuda_overhead_mib * MIB)
-    total_bytes = weight_bytes + kv_cache_bytes + cuda_overhead_bytes
+    per_gpu_overhead_bytes = round(cuda_overhead_mib * MIB)
 
-    max_safe_context: int | None = None
-    if vram_limit_gib is not None:
-        limit_bytes = round(vram_limit_gib * GIB)
-        available_for_kv = limit_bytes - weight_bytes - cuda_overhead_bytes - recurrent_state_bytes
-        if available_for_kv <= 0:
-            max_safe_context = 0
-        else:
-            max_safe_context = available_for_kv // (kv_multiplier * kv_bytes_per_token)
+    gpu_splits: tuple[GpuSplit, ...] = ()
+    effective_limit_gib = vram_limit_gib
+    if gpu_tuple:
+        cuda_overhead_bytes = per_gpu_overhead_bytes * len(gpu_tuple)
+        total_bytes = weight_bytes + kv_cache_bytes + cuda_overhead_bytes
+        gpu_splits = _plan_gpu_splits(
+            gpu_tuple,
+            arch.num_layers,
+            weight_bytes,
+            kv_cache_bytes,
+            per_gpu_overhead_bytes,
+        )
+        effective_limit_gib = sum(gpu_tuple)
+        per_gpu_safe: list[int] = []
+        for gs in gpu_splits:
+            g_limit_bytes = round(gs.limit_gib * GIB)
+            if gs.layers == 0:
+                if per_gpu_overhead_bytes > g_limit_bytes:
+                    per_gpu_safe.append(0)
+                continue
+            share = gs.layers / arch.num_layers
+            g_recurrent = round(recurrent_state_bytes * share)
+            g_avail = g_limit_bytes - gs.weight_bytes - per_gpu_overhead_bytes - g_recurrent
+            g_kv_per_tok = max(1, round(kv_multiplier * kv_bytes_per_token * share))
+            per_gpu_safe.append(0 if g_avail <= 0 else g_avail // g_kv_per_tok)
+        max_safe_context = min(per_gpu_safe) if per_gpu_safe else 0
+    else:
+        cuda_overhead_bytes = per_gpu_overhead_bytes
+        total_bytes = weight_bytes + kv_cache_bytes + cuda_overhead_bytes
+        max_safe_context = None
+        if effective_limit_gib is not None:
+            limit_bytes = round(effective_limit_gib * GIB)
+            available_for_kv = (
+                limit_bytes - weight_bytes - cuda_overhead_bytes - recurrent_state_bytes
+            )
+            if available_for_kv <= 0:
+                max_safe_context = 0
+            else:
+                max_safe_context = available_for_kv // (kv_multiplier * kv_bytes_per_token)
+
+    will_have_extensions = (
+        arch.is_extended
+        or parallel_slots is not None
+        or offload_layers > 0
+        or ngram_on_gpu
+        or bool(gpu_splits)
+    )
+    if will_have_extensions or warn_shared_vram:
+        if gpu_splits:
+            if all(g.fits for g in gpu_splits):
+                hottest = max(gpu_splits, key=lambda g: g.utilization_pct)
+                if hottest.utilization_pct > WDDM_SHARED_VRAM_THRESHOLD * 100.0:
+                    warnings.append(
+                        Diagnostic(
+                            "VS-W107",
+                            f"GPU {hottest.gpu_index} VRAM utilization is "
+                            f"{hottest.utilization_pct:.1f}% of {hottest.limit_gib:.2f} GiB "
+                            "(>90%); on Windows WDDM this risks shared-GPU-memory spill and "
+                            "CUDA instability (reserve ~10% headroom)",
+                        )
+                    )
+        elif effective_limit_gib is not None:
+            total_gib_val = total_bytes / GIB
+            if (
+                total_gib_val <= effective_limit_gib
+                and (total_gib_val / effective_limit_gib) > WDDM_SHARED_VRAM_THRESHOLD
+            ):
+                pct = (total_gib_val / effective_limit_gib) * 100.0
+                warnings.append(
+                    Diagnostic(
+                        "VS-W107",
+                        f"VRAM utilization is {pct:.1f}% of {effective_limit_gib:.2f} GiB "
+                        "(>90%); on Windows WDDM this risks shared-GPU-memory spill and "
+                        "CUDA instability (reserve ~10% headroom)",
+                    )
+                )
 
     return VramBreakdown(
         model_name=arch.name,
@@ -783,7 +1059,7 @@ def calculate_vram(
         kv_cache_bytes=kv_cache_bytes,
         cuda_overhead_bytes=cuda_overhead_bytes,
         total_bytes=total_bytes,
-        vram_limit_gib=vram_limit_gib,
+        vram_limit_gib=effective_limit_gib,
         max_safe_context=max_safe_context,
         architecture=arch,
         parallel_slots=parallel_slots,
@@ -796,6 +1072,7 @@ def calculate_vram(
         ngram_table_bytes=ngram_table_bytes,
         ngram_on_gpu=ngram_on_gpu,
         warnings=tuple(warnings),
+        gpu_splits=gpu_splits,
     )
 
 
@@ -879,6 +1156,8 @@ def evaluate_matrix(
     context_scope: str | None = None,
     cpu_moe_layers: int | None = None,
     ngram_table: str | None = None,
+    gpu_limits: Sequence[float] | None = None,
+    warn_shared_vram: bool = False,
 ) -> tuple[MatrixRow, ...]:
     """Evaluate VRAM across a progression of context lengths."""
     contexts = generate_context_steps(min_context, max_context, step_spec)
@@ -897,6 +1176,8 @@ def evaluate_matrix(
                 context_scope=context_scope,
                 cpu_moe_layers=cpu_moe_layers,
                 ngram_table=ngram_table,
+                gpu_limits=gpu_limits,
+                warn_shared_vram=warn_shared_vram,
             ),
         )
         for ctx in contexts

@@ -69,6 +69,15 @@ vram-sizer eval -m qwen-4-35b-a3b -c 262144 -w q4_k_m -k q8_0 --parallel-slots 4
 
 # Same model on a 16 GiB GPU with the experts of 20 MoE layers in system RAM (llama.cpp --n-cpu-moe 20)
 vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w q4_k_m --n-cpu-moe 20 --vram-limit 16
+
+# Size a local GGUF v2/v3 file directly (reads header + tensor descriptors only; never loads payload)
+vram-sizer eval --gguf path\to\model-Q4_K_M.gguf -c 16384 -k q8_0 --vram-limit 12
+
+# Plan a multi-GPU split across homogeneous (2x24) or heterogeneous (16,12) GPUs
+vram-sizer eval -m llama-3.3-70b -c 8192 -w q4_k_m -k q8_0 --gpus 2x24
+
+# Size MXFP4 / NVFP4 / IQ4_XS / IQ3_XXS / IQ2_XXS quantizations
+vram-sizer eval -m qwen-4-35b-a3b -c 32768 -w mxfp4 -k q8_0 --vram-limit 24
 ```
 
 ### Exit Codes
@@ -93,7 +102,7 @@ vram-sizer eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24
 
 <!-- verify-cli: eval -m qwen-2.5-32b -c 32768 -w q4_k_m -k fp16 --vram-limit 24 -->
 ```text
-vram-sizer v0.2.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
+vram-sizer v0.3.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=fp16 | ctx=32,768 | batch=1
 --------------------------------------------------------------------------
 COMPONENT                        GIB           MIB               BYTES
 --------------------------------------------------------------------------
@@ -115,7 +124,7 @@ vram-sizer matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step
 
 <!-- verify-cli: matrix -m qwen-2.5-32b --min-context 4096 --max-context 131072 --step x2 -w q4_k_m -k q8_0 --vram-limit 24 -->
 ```text
-vram-sizer v0.2.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
+vram-sizer v0.3.0 | model=qwen-2.5-32b (32.76B) | weights=q4_k_m | kv=q8_0 | batch=1 | limit=24.00 GiB
 ---------------------------------------------------------------------------
    CONTEXT    WEIGHTS   KV-CACHE   OVERHEAD   TOTAL GiB    HEADROOM  STATUS
 ---------------------------------------------------------------------------
@@ -137,7 +146,7 @@ vram-sizer eval -m qwen-4-35b-a3b -c 131072 -w q4_k_m -k q8_0 --parallel-slots 4
 
 <!-- verify-cli: eval -m qwen-4-35b-a3b -c 131072 -w q4_k_m -k q8_0 --parallel-slots 4 --context-scope total --vram-limit 24 -->
 ```text
-vram-sizer v0.2.0 | model=qwen-4-35b-a3b (35.04B) | weights=q4_k_m | kv=q8_0 | ctx=131,072 | batch=1 | slots=4 (total)
+vram-sizer v0.3.0 | model=qwen-4-35b-a3b (35.04B) | weights=q4_k_m | kv=q8_0 | ctx=131,072 | batch=1 | slots=4 (total)
 --------------------------------------------------------------------------
 COMPONENT                        GIB           MIB               BYTES
 --------------------------------------------------------------------------
@@ -157,7 +166,32 @@ Parallel slots: 4, context-scope=total: 131,072 tokens shared (32,768 per slot i
 Limit check (24.00 GiB): FITS | headroom=+1.26 GiB | max_safe_context=241,265
 ```
 
-### 4. Bundled Open-Weight Model Presets (`presets`)
+### 4. Multi-GPU Split Planning (`eval --gpus 2x24` — Llama 3.3 70B with WDDM >90% `VS-W107` Notice, `exit 0`)
+
+```powershell
+vram-sizer eval -m llama-3.3-70b -c 8192 -w q4_k_m -k q8_0 --gpus 2x24
+```
+
+<!-- verify-cli: eval -m llama-3.3-70b -c 8192 -w q4_k_m -k q8_0 --gpus 2x24 -->
+```text
+vram-sizer v0.3.0 | model=llama-3.3-70b (70.55B) | weights=q4_k_m | kv=q8_0 | ctx=8,192 | batch=1
+--------------------------------------------------------------------------
+COMPONENT                        GIB           MIB               BYTES
+--------------------------------------------------------------------------
+Model weights                  40.28       41243.7      43,247,150,000
+KV-cache                        1.33        1360.0       1,426,063,360
+CUDA/runtime overhead           2.00        2048.0       2,147,483,648
+--------------------------------------------------------------------------
+TOTAL MINIMUM VRAM             43.61       44651.7      46,820,697,008
+--------------------------------------------------------------------------
+KV-cache rate: 174,080 B/token (170.0 KiB/token)
+Multi-GPU plan (2 GPUs, total 48.00 GiB):
+  GPU 0 (24.00 GiB): 40 layers | 21.80 GiB (90.8%) | headroom=+2.20 GiB | FITS
+  GPU 1 (24.00 GiB): 40 layers | 21.80 GiB (90.8%) | headroom=+2.20 GiB | FITS
+Limit check (48.00 GiB): FITS | headroom=+4.39 GiB | max_safe_context=35,299
+```
+
+### 5. Bundled Open-Weight Model Presets (`presets`)
 
 ```powershell
 vram-sizer presets
@@ -204,7 +238,7 @@ When any of these features is in play, `--json` output reports `schema_version: 
 
 ## Deterministic Math Model
 
-- **Model Weights:** `params_billions × 10^9 × bytes_per_param` (`fp32`: 4.0, `fp16`/`bf16`: 2.0, `fp8`: 1.0, `q8_0`: 1.0640, `q6_k`: 0.8220, `q5_k_m`: 0.7140, `q4_k_m`: 0.6130, `q4_0`: 0.5830, `iq3_xs`: 0.4385, `q2_k`: 0.3960 — GGUF rates calibrated to published llama.cpp model files).
+- **Model Weights:** `params_billions × 10^9 × bytes_per_param` (`fp32`: 4.0, `fp16`/`bf16`: 2.0, `fp8`: 1.0, `q8_0`: 1.0640, `q6_k`: 0.8220, `q5_k_m`: 0.7140, `q4_k_m`: 0.6130, `q4_0`: 0.5830, `nvfp4`: 0.5625, `mxfp4`: 0.53125, `iq4_xs`: 0.53125, `iq3_xs`: 0.4385, `q2_k`: 0.3960, `iq3_xxs`: 0.3828125, `iq2_xxs`: 0.2578125 — calibrated to published llama.cpp/GGML block layouts, or exact tensor bytes when reading a `.gguf` header directly).
 - **KV-Cache per Token:** `2 × kv_layers × num_kv_heads × head_dim × kv_bytes_per_element` (`fp16`/`bf16`: 2.0, `fp8`: 1.0, `q8_0`: 1.0625 [34/32], `q4_0`: 0.5625 [18/32]); `kv_layers = num_layers` for dense models. Sparse-attention indexer keys add `kv_layers × indexer_kv_heads × indexer_head_dim × kv_bytes_per_element`.
 - **Recurrent State per Sequence (hybrid models):** `recurrent_layers × (Hv·dk·dv + (conv_kernel − 1)·(2·Hk·dk + Hv·dv)) × 4 bytes`.
 - **Total Minimum VRAM:** `weights + (context × batch_size × kv_bytes_per_token) + sequences × recurrent_state + cuda_overhead_mib × 1024^2`, converted using binary GiB (`1024^3`) and MiB (`1024^2`). With `--context-scope total` the context is one shared pool (`batch_size` = 1); with `--cpu-moe`/`--n-cpu-moe` the offloaded routed-expert weights leave `weights`.
@@ -223,7 +257,7 @@ When any of these features is in play, `--json` output reports `schema_version: 
 
 - **`v0.1.0`:** Core `eval`, `matrix`, and `presets` CLI, GQA/MHA KV-cache sizing, 10 built-in presets, custom & HuggingFace `config.json` loading, `--json` output, and `--vram-limit` exit codes.
 - **`v0.2.0`:** Hybrid-attention KV and recurrent-state sizing, MoE presets (Qwen4-35B-A3B) with expert offload (`--cpu-moe`, `--n-cpu-moe`), `--parallel-slots` / `--context-scope`, and additive schema 1.1 `extensions`.
-- **`v0.3.0`:** Direct GGUF binary header metadata reader (read-only header parsing without loading model tensors) and multi-GPU tensor-parallel split planning (`--gpus`).
+- **`v0.3.0`:** Pure-stdlib GGUF v2/v3 header & tensor-descriptor reader (`--gguf` / `-m model.gguf`) with bounded array skipping (without loading token arrays into RAM), `VS-W106` supply-chain `chat_template` safety inspection, fail-closed `VS-E113` (unknown tensor type in partial GGUF) and `VS-E114` (single-shard VRAM limit guard), `mxfp4`/`nvfp4`/`iq4_xs`/`iq3_xxs`/`iq2_xxs` quants, multi-GPU split planning (`--gpus`), Windows WDDM >90% `VS-W107` warning, and Policy P1 network-safe path resolution (`VS-E112`).
 - **`v0.5.0`:** MLA (Multi-Head Latent Attention, e.g., DeepSeek-V3/R1 full) and sliding-window KV-cache modes.
 - **`v1.0.0`:** Stabilized `schema_version: "1.0"` JSON contract and long-term SemVer guarantee.
 

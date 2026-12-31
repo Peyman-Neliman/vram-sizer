@@ -105,7 +105,9 @@ def test_gguf_file_is_named_and_never_read_beyond_its_magic(
     rc, out, err = _run(["eval", "-m", str(gguf)], capsys)
     _assert_clean_error(rc, out, err)
     assert "GGUF model file" in err
-    assert sum(read_sizes) <= 4
+    # v0.3.0 parses the 24-byte GGUF header (magic, version, tensor_count, kv_count)
+    # and never reads the 64 MiB tensor payload.
+    assert sum(read_sizes) <= 24
 
 
 def test_oversized_json_is_rejected_before_reading_the_body(

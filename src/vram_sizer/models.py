@@ -71,6 +71,62 @@ class MoESpec:
 
 
 @dataclass(frozen=True)
+class GgufInfo:
+    """Metadata and exact tensor sizing extracted from a GGUF v2/v3 header."""
+
+    version: int
+    endian: str
+    architecture: str
+    file_type: int | None
+    file_type_name: str | None
+    tensor_count: int
+    total_params: int
+    exact_weight_bytes: int
+    data_offset: int
+    split_count: int = 1
+    split_index: int = 0
+    has_chat_template: bool = False
+    suspicious_chat_template: bool = False
+    # Exact bytes of the routed-expert tensors (they are often quantized lower than the rest).
+    expert_weight_bytes: int = 0
+    # False when the file cannot prove its size: unknown tensor types without their payload.
+    weights_known: bool = True
+    # False when the parameter count covers one shard of a split model only.
+    params_known: bool = True
+
+
+@dataclass(frozen=True)
+class GpuSplit:
+    """Per-GPU allocation produced by multi-GPU `--gpus` planning."""
+
+    gpu_index: int
+    limit_gib: float
+    layers: int
+    weight_bytes: int
+    kv_cache_bytes: int
+    cuda_overhead_bytes: int
+    total_bytes: int
+
+    @property
+    def total_gib(self) -> float:
+        return self.total_bytes / GIB
+
+    @property
+    def headroom_gib(self) -> float:
+        return self.limit_gib - self.total_gib
+
+    @property
+    def fits(self) -> bool:
+        return self.total_gib <= self.limit_gib
+
+    @property
+    def utilization_pct(self) -> float:
+        if self.limit_gib <= 0.0:
+            return 100.0
+        return (self.total_gib / self.limit_gib) * 100.0
+
+
+@dataclass(frozen=True)
 class ModelArchitecture:
     """Transformer architecture parameters needed for exact VRAM & KV-cache sizing."""
 
@@ -89,6 +145,8 @@ class ModelArchitecture:
     host_params_billions: float = 0.0
     revision: str | None = None
     notes: tuple[Diagnostic, ...] = ()
+    # v0.3.0 additions
+    gguf: GgufInfo | None = None
 
     @property
     def kv_layers(self) -> int:
@@ -105,6 +163,7 @@ class ModelArchitecture:
         return (
             self.hybrid is not None
             or self.host_params_billions > 0.0
+            or self.gguf is not None
             or (self.moe is not None and self.source == "preset")
         )
 
@@ -141,6 +200,8 @@ class VramBreakdown:
     ngram_table_bytes: int = 0
     ngram_on_gpu: bool = False
     warnings: tuple[Diagnostic, ...] = ()
+    # v0.3.0 additions
+    gpu_splits: tuple[GpuSplit, ...] = ()
 
     @property
     def weight_mib(self) -> float:
@@ -176,6 +237,8 @@ class VramBreakdown:
 
     @property
     def fits(self) -> bool | None:
+        if self.gpu_splits:
+            return all(g.fits for g in self.gpu_splits)
         if self.vram_limit_gib is None:
             return None
         return self.total_gib <= self.vram_limit_gib
@@ -205,6 +268,9 @@ class VramBreakdown:
             or self.parallel_slots is not None
             or self.cpu_moe_layers > 0
             or self.ngram_on_gpu
+            or bool(self.gpu_splits)
+            # Opt-in `--warn-shared-vram`: without this the JSON would drop the warning.
+            or any(d.code == "VS-W107" for d in self.warnings)
         )
 
 

@@ -71,6 +71,40 @@ def _extensions_dict(b: VramBreakdown) -> dict[str, Any]:
             "context_scope": b.context_scope,
             "context_per_slot": per_slot,
         }
+    if arch is not None and arch.gguf is not None:
+        g = arch.gguf
+        ext["gguf"] = {
+            "version": g.version,
+            "endian": g.endian,
+            "architecture": g.architecture,
+            "file_type": g.file_type,
+            "file_type_name": g.file_type_name,
+            "tensor_count": g.tensor_count,
+            "total_params": g.total_params,
+            "exact_weight_bytes": g.exact_weight_bytes,
+            "data_offset": g.data_offset,
+            "split_count": g.split_count,
+            "split_index": g.split_index,
+            "has_chat_template": g.has_chat_template,
+            "suspicious_chat_template": g.suspicious_chat_template,
+        }
+    if b.gpu_splits:
+        ext["gpu_split"] = [
+            {
+                "gpu_index": gs.gpu_index,
+                "limit_gib": gs.limit_gib,
+                "layers": gs.layers,
+                "weight_bytes": gs.weight_bytes,
+                "kv_cache_bytes": gs.kv_cache_bytes,
+                "cuda_overhead_bytes": gs.cuda_overhead_bytes,
+                "total_bytes": gs.total_bytes,
+                "total_gib": round(gs.total_gib, 3),
+                "headroom_gib": round(gs.headroom_gib, 3),
+                "utilization_pct": round(gs.utilization_pct, 1),
+                "fits": gs.fits,
+            }
+            for gs in b.gpu_splits
+        ]
     ext["warnings"] = [{"code": d.code, "message": d.message} for d in b.warnings]
     return ext
 
@@ -144,6 +178,24 @@ def extension_lines(b: VramBreakdown) -> list[str]:
             lines.append(
                 f"Parallel slots: {b.parallel_slots}, context-scope=per-slot: "
                 f"{b.context_length:,} tokens each ({b.context_length * b.parallel_slots:,} total)"
+            )
+    if arch.gguf is not None:
+        g = arch.gguf
+        ftype = f", file_type={g.file_type_name}" if g.file_type_name else ""
+        shard = f", shard {g.split_index + 1}/{g.split_count}" if g.split_count > 1 else ""
+        lines.append(
+            f"GGUF v{g.version} ({g.endian}-endian, arch={g.architecture}{ftype}{shard}): "
+            f"{g.tensor_count:,} tensors, exact weights {g.exact_weight_bytes / GIB:.2f} GiB"
+        )
+    if b.gpu_splits:
+        total_lim = sum(gs.limit_gib for gs in b.gpu_splits)
+        lines.append(f"Multi-GPU plan ({len(b.gpu_splits)} GPUs, total {total_lim:.2f} GiB):")
+        for gs in b.gpu_splits:
+            status = "FITS" if gs.fits else "OOM_RISK"
+            lines.append(
+                f"  GPU {gs.gpu_index} ({gs.limit_gib:.2f} GiB): {gs.layers} layers | "
+                f"{gs.total_gib:.2f} GiB ({gs.utilization_pct:.1f}%) | "
+                f"headroom={gs.headroom_gib:+.2f} GiB | {status}"
             )
     return lines
 
@@ -299,8 +351,9 @@ def render_matrix_json(
 ) -> str:
     """Render deterministic schema-versioned JSON for `matrix`."""
     first = rows[0].breakdown
+    extended = next((r.breakdown for r in rows if r.breakdown.has_extensions), first)
     payload: dict[str, Any] = {
-        "schema_version": _schema_version(first),
+        "schema_version": _schema_version(extended),
         "tool": "vram-sizer",
         "tool_version": tool_version,
         "command": "matrix",

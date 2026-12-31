@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from vram_sizer.estimator import (
     KV_BYTES_PER_ELEMENT,
@@ -12,10 +12,13 @@ from vram_sizer.estimator import (
     list_presets,
     load_architecture,
     load_preset,
+    parse_gpu_spec,
 )
 from vram_sizer.models import (
     Diagnostic,
     ExitCode,
+    GgufInfo,
+    GpuSplit,
     HybridLayout,
     MatrixRow,
     ModelArchitecture,
@@ -29,6 +32,8 @@ __all__ = [
     "WEIGHT_BYTES_PER_PARAM",
     "Diagnostic",
     "ExitCode",
+    "GgufInfo",
+    "GpuSplit",
     "HybridLayout",
     "MatrixRow",
     "MoESpec",
@@ -41,4 +46,5 @@ __all__ = [
     "list_presets",
     "load_architecture",
     "load_preset",
+    "parse_gpu_spec",
 ]

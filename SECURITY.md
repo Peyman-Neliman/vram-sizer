@@ -14,7 +14,9 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` | Yes |
+| `0.3.x` | Yes |
+| `0.2.x` | Security fixes |
+| `0.1.x` | Security fixes |
 
 ## Reporting a Vulnerability
 

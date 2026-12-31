@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
+import os
 import sys
 import traceback
 from collections.abc import Sequence
@@ -16,6 +18,7 @@ from vram_sizer.estimator import (
     evaluate_matrix,
     list_presets,
     load_architecture,
+    parse_gpu_spec,
 )
 from vram_sizer.formatters import (
     render_eval_json,
@@ -25,7 +28,14 @@ from vram_sizer.formatters import (
     render_presets_json,
     render_presets_table,
 )
-from vram_sizer.models import ExitCode, ModelArchitecture, ValidationError, VramBreakdown
+from vram_sizer.models import (
+    Diagnostic,
+    ExitCode,
+    MatrixRow,
+    ModelArchitecture,
+    ValidationError,
+    VramBreakdown,
+)
 from vram_sizer.redactor import redact_text, sanitize_label
 
 
@@ -78,6 +88,19 @@ def _add_v020_flags(sub: argparse.ArgumentParser) -> None:
         default=None,
         help="Where an n-gram embedding table (Qwen4 engram) lives (default: host, not in VRAM).",
     )
+    sub.add_argument(
+        "--gpus",
+        default=None,
+        metavar="SPEC",
+        help=(
+            "Multi-GPU VRAM capacities in GiB (e.g. '2x24' or '16,12'); splits layers across GPUs."
+        ),
+    )
+    sub.add_argument(
+        "--warn-shared-vram",
+        action="store_true",
+        help="Emit VS-W107 if VRAM utilization exceeds 90%% (Windows WDDM shared-VRAM risk).",
+    )
 
 
 def _cpu_moe_layers(args: argparse.Namespace, arch: ModelArchitecture) -> int | None:
@@ -90,6 +113,31 @@ def _cpu_moe_layers(args: argparse.Namespace, arch: ModelArchitecture) -> int | 
 def _print_warnings(b: VramBreakdown) -> None:
     for diagnostic in b.warnings:
         print(diagnostic.render(), file=sys.stderr)
+
+
+def _print_matrix_warnings(rows: Sequence[MatrixRow]) -> None:
+    """Print each warning once. VS-W107 depends on the context, so name the first row it hits."""
+    seen: set[str] = set()
+    for row in rows:
+        for diagnostic in row.breakdown.warnings:
+            identity, message = diagnostic.message, diagnostic.message
+            if diagnostic.code == "VS-W107":
+                identity = diagnostic.code
+                message = f"from context {row.context_length:,} up, {message}"
+            if identity not in seen:
+                seen.add(identity)
+                print(Diagnostic(diagnostic.code, message).render(), file=sys.stderr)
+
+
+def _is_closed_pipe(exc: OSError) -> bool:
+    """Windows reports a reader that went away as EINVAL instead of EPIPE."""
+    return isinstance(exc, BrokenPipeError) or (os.name == "nt" and exc.errno == errno.EINVAL)
+
+
+def _discard_stdout() -> None:
+    """Point stdout at the null device so the interpreter's exit flush cannot fail again."""
+    with contextlib.suppress(OSError, ValueError):
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def _debug_architecture(arch: ModelArchitecture) -> None:
@@ -139,11 +187,16 @@ def build_parser() -> argparse.ArgumentParser:
         "eval",
         help="Estimate VRAM for a single model, context length, quantization, and batch size.",
     )
-    eval_p.add_argument(
+    eval_src = eval_p.add_mutually_exclusive_group(required=True)
+    eval_src.add_argument(
         "-m",
         "--model",
-        required=True,
-        help="Built-in preset slug (e.g., llama-3-8b, qwen-2.5-32b) or path to model JSON.",
+        help="Built-in preset slug (e.g., llama-3-8b, qwen-2.5-32b), model JSON, or .gguf file.",
+    )
+    eval_src.add_argument(
+        "--gguf",
+        metavar="FILE",
+        help="Path to a GGUF v2/v3 model file (reads header and tensor descriptors only).",
     )
     eval_p.add_argument(
         "-c",
@@ -162,8 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
     eval_p.add_argument(
         "-w",
         "--weight-quant",
-        default="fp16",
-        help=f"Weight quantization ({', '.join(WEIGHT_BYTES_PER_PARAM)}; default: fp16).",
+        default=None,
+        help=(
+            f"Weight quantization ({', '.join(WEIGHT_BYTES_PER_PARAM)}, gguf; "
+            "default: exact GGUF bytes for .gguf files, fp16 otherwise)."
+        ),
     )
     eval_p.add_argument(
         "-k",
@@ -208,11 +264,16 @@ def build_parser() -> argparse.ArgumentParser:
         "matrix",
         help="Generate a context-length VRAM scaling matrix and safe context headroom.",
     )
-    mat_p.add_argument(
+    mat_src = mat_p.add_mutually_exclusive_group(required=True)
+    mat_src.add_argument(
         "-m",
         "--model",
-        required=True,
-        help="Built-in preset slug or path to model JSON.",
+        help="Built-in preset slug, path to model JSON, or .gguf file.",
+    )
+    mat_src.add_argument(
+        "--gguf",
+        metavar="FILE",
+        help="Path to a GGUF v2/v3 model file (reads header and tensor descriptors only).",
     )
     mat_p.add_argument(
         "--min-context",
@@ -241,8 +302,11 @@ def build_parser() -> argparse.ArgumentParser:
     mat_p.add_argument(
         "-w",
         "--weight-quant",
-        default="q4_k_m",
-        help=f"Weight quantization ({', '.join(WEIGHT_BYTES_PER_PARAM)}; default: q4_k_m).",
+        default=None,
+        help=(
+            f"Weight quantization ({', '.join(WEIGHT_BYTES_PER_PARAM)}, gguf; "
+            "default: exact GGUF bytes for .gguf files, q4_k_m otherwise)."
+        ),
     )
     mat_p.add_argument(
         "-k",
@@ -304,6 +368,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning clean POSIX/Windows exit codes (0, 1, 2)."""
+    try:
+        code = _run(argv)
+        # stdout is block-buffered on a pipe: flush here, or a closed reader only surfaces at
+        # interpreter shutdown as exit code 120 plus an "Exception ignored" message.
+        sys.stdout.flush()
+        return code
+    except OSError as exc:
+        if not _is_closed_pipe(exc):
+            raise
+        _discard_stdout()
+        return int(ExitCode.ERROR)
+
+
+def _run(argv: Sequence[str] | None) -> int:
     configure_utf8_streams()
     parser = build_parser()
     try:
@@ -331,7 +409,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return int(ExitCode.CLEAN)
 
         if args.subcommand == "eval":
-            arch = load_architecture(args.model, params_override=args.params)
+            target = args.gguf if args.gguf is not None else args.model
+            arch = load_architecture(
+                target,
+                params_override=args.params,
+                require_gguf=args.gguf is not None,
+            )
+            gpu_limits = parse_gpu_spec(args.gpus) if args.gpus is not None else None
+            wq = args.weight_quant
+            if wq is None:
+                wq = "gguf" if arch.gguf is not None else "fp16"
             if verbose:
                 print(
                     f"[debug] loaded {arch.name} from {arch.source}",
@@ -350,7 +437,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arch,
                 context_length=args.context,
                 batch_size=args.batch_size,
-                weight_quant=args.weight_quant,
+                weight_quant=wq,
                 kv_quant=args.kv_quant,
                 cuda_overhead_mib=args.cuda_overhead,
                 vram_limit_gib=args.vram_limit,
@@ -358,6 +445,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 context_scope=args.context_scope,
                 cpu_moe_layers=_cpu_moe_layers(args, arch),
                 ngram_table=args.ngram_table,
+                gpu_limits=gpu_limits,
+                warn_shared_vram=bool(args.warn_shared_vram),
             )
             _print_warnings(breakdown)
             print(
@@ -370,7 +459,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return int(ExitCode.CLEAN)
 
         if args.subcommand == "matrix":
-            arch = load_architecture(args.model, params_override=args.params)
+            target = args.gguf if args.gguf is not None else args.model
+            arch = load_architecture(
+                target,
+                params_override=args.params,
+                require_gguf=args.gguf is not None,
+            )
+            gpu_limits = parse_gpu_spec(args.gpus) if args.gpus is not None else None
+            wq = args.weight_quant
+            if wq is None:
+                wq = "gguf" if arch.gguf is not None else "q4_k_m"
             if verbose:
                 print(
                     f"[debug] matrix for {arch.name} from {arch.source}",
@@ -390,7 +488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_context=args.max_context,
                 step_spec=args.step,
                 batch_size=args.batch_size,
-                weight_quant=args.weight_quant,
+                weight_quant=wq,
                 kv_quant=args.kv_quant,
                 cuda_overhead_mib=args.cuda_overhead,
                 vram_limit_gib=args.vram_limit,
@@ -398,20 +496,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 context_scope=args.context_scope,
                 cpu_moe_layers=_cpu_moe_layers(args, arch),
                 ngram_table=args.ngram_table,
+                gpu_limits=gpu_limits,
+                warn_shared_vram=bool(args.warn_shared_vram),
             )
-            _print_warnings(rows[0].breakdown)
+            _print_matrix_warnings(rows)
             print(
                 render_matrix_json(rows, tool_version=__version__)
                 if as_json
                 else render_matrix_table(rows, tool_version=__version__)
             )
-            if args.vram_limit is not None and not any(r.breakdown.fits for r in rows):
+            if (args.vram_limit is not None or gpu_limits is not None) and not any(
+                r.breakdown.fits for r in rows
+            ):
                 return int(ExitCode.OVER_LIMIT)
             return int(ExitCode.CLEAN)
     except ValidationError as exc:
         print(f"ERROR: {redact_text(str(exc))}", file=sys.stderr)
         return int(ExitCode.ERROR)
     except Exception as exc:
+        if isinstance(exc, OSError) and _is_closed_pipe(exc):
+            raise
         # Last-resort guard: a traceback leaks home paths from frame filenames and exits 1,
         # which callers read as "does not fit". Report a redacted one-liner and exit 2.
         detail = sanitize_label(str(exc), max_chars=300)
